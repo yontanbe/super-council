@@ -11,8 +11,8 @@ try:  # mcp 1.x
 except ModuleNotFoundError:  # mcp 2.x renamed FastMCP to MCPServer
     from mcp.server.mcpserver import Context, MCPServer as FastMCP
 
-from . import engine, scrapers
-from .config import configured_chair, configured_seats, env
+from . import engine, runs, scrapers, templates
+from .config import DOMAIN_KEYS, env, resolve_roster
 from .providers import credential_problem, known_providers, list_models
 
 warnings.filterwarnings("ignore", message=".*logging capability is deprecated.*")
@@ -37,6 +37,13 @@ def _logger(ctx: Context):
         except Exception:
             pass
 
+    async def progress(done: int, total: int) -> None:
+        try:
+            await ctx.report_progress(done, total)
+        except Exception:
+            pass
+
+    log.progress = progress  # type: ignore[attr-defined]
     return log
 
 
@@ -46,23 +53,56 @@ def _rows(rows: list[dict]) -> str:
     return "\n".join(f"- {r['title']}\n  {r['url']}\n  {r['snippet'][:300]}" for r in rows)
 
 
+def _seat_line(s) -> str:
+    problem = credential_problem(s.provider)
+    return f"  - {s.id}: {'ready' if problem is None else 'SKIPPED, ' + problem}"
+
+
 @mcp.tool()
 async def council_status() -> str:
-    """Show which council seats are active, which are skipped and why, the chair, and which scrapers are enabled."""
+    """Show the roster for every domain (which seats are active, which are skipped and why, the chair, swarm
+    workers and reviewers) and which scrapers are enabled. No model is called."""
     _guard()
-    lines = ["Seats:"]
-    for s in configured_seats():
-        problem = credential_problem(s.provider)
-        lines.append(f"- {s.id}: {'ready' if problem is None else 'SKIPPED, ' + problem}")
-    chair = configured_chair()
-    lines.append(f"Chair: {chair.id if chair else 'first working seat'}")
-    lines.append(
-        "Scrapers: search via " + ("Tavily" if env("TAVILY_API_KEY") else "DuckDuckGo (no key)")
-        + "; pages via " + ("Firecrawl" if env("FIRECRAWL_API_KEY") else "local fetch")
-        + "; Apify " + ("on" if env("APIFY_TOKEN") else "off")
-    )
+    rosters = {d: resolve_roster(d) for d in DOMAIN_KEYS}
+    lines: list[str] = []
+    same = len({(r.seats, r.chair) for r in rosters.values()}) == 1
+    groups = [("all domains", rosters["general"])] if same else [(d, r) for d, r in rosters.items()]
+    for name, r in groups:
+        lines.append(f"Roster for {name} (seats from {r.sources['seats']}):")
+        lines += [_seat_line(s) for s in r.seats]
+        if r.chair:
+            p = credential_problem(r.chair.provider)
+            lines.append(f"  Chair: {r.chair.id} ({'ready' if p is None else 'SKIPPED, ' + p}; from {r.sources['chair']})")
+        else:
+            lines.append("  Chair: first working seat")
+    g = rosters["general"]
+    lines.append(f"Swarm workers ({g.sources['swarm']}):")
+    lines += [_seat_line(s) for s in g.swarm_seats]
+    lines.append(f"Red team reviewers ({g.sources['review']}):")
+    lines += [_seat_line(s) for s in g.review_seats]
+    chain = ", ".join(f"{n}{'' if ok else ' (no key)'}" for n, ok in scrapers.search_backends())
+    lines.append("Scrapers:")
+    lines.append(f"  - search chain: {chain or 'empty, check COUNCIL_SEARCH_PROVIDERS'}")
+    lines.append("  - pages: " + ("Firecrawl, local fallback" if env("FIRECRAWL_API_KEY") else "local fetch"))
+    lines.append("  - stocks: yfinance; SEC EDGAR " + ("off" if env("COUNCIL_EDGAR") in ("0", "false") else "on")
+                 + ("" if env("EDGAR_USER_AGENT") else " (set EDGAR_USER_AGENT to your name and email)"))
+    lines.append("  - Google News: " + ("off" if env("COUNCIL_NEWS") in ("0", "false") else "on"))
+    lines.append("  - communities: Hacker News, Reddit")
+    lines.append("  - Apify: " + ("on" if env("APIFY_TOKEN") else "off"))
+    lines.append("  - Composio: " + (f"on, allowed tools: {', '.join(sorted(scrapers.composio_allowed()))}"
+                                     if env("COMPOSIO_API_KEY") else "off"))
+    lines.append("Cross examination by default: " + ("on" if env("COUNCIL_CROSS_EXAM") in ("1", "true", "yes", "on") else "off"))
     lines.append("Providers understood: " + ", ".join(known_providers()))
     return "\n".join(lines)
+
+
+@mcp.tool()
+async def council_doctor(domain: str = "", scrapers_check: bool = False) -> str:
+    """Ping every configured seat with a tiny real prompt and report latency or the exact failure reason
+    (wrong key, wrong model id, no credit). Each ping is a real call: claude_cli seats count against the
+    subscription. Set scrapers_check true to also test search backends, Google News and SEC EDGAR."""
+    _guard()
+    return await engine.doctor(domain, scrapers_check)
 
 
 @mcp.tool()
@@ -75,17 +115,21 @@ async def council_debate(
     urls: str = "",
     research: bool = True,
     synthesize: bool = True,
+    cross_exam: bool | None = None,
+    detail: str = "auto",
 ) -> str:
-    """Run the full council. Every seat (Claude, OpenAI, Gemini, OpenRouter, Hugging Face and more) answers
-    independently, then reads the others and revises. Domain is one of: general, stock, longterm, product.
-    tickers is a comma separated list for stock and longterm. urls are extra pages to read. research gathers
-    web evidence first. Returns the full transcript so you can check it before giving a verdict."""
+    """Run the full council. Every seat (Claude, OpenAI, Kimi, GLM, DeepSeek, Nemotron, Gemini, Hugging Face and
+    more) answers independently, then reads the others and revises. cross_exam makes every seat put one pointed
+    question to another seat, which must answer, before the revision round (default from COUNCIL_CROSS_EXAM).
+    Domain is one of: general, stock, longterm, product. tickers is a comma separated list for stock and longterm.
+    urls are extra pages to read. research gathers web evidence first. detail is auto, full or brief: long
+    transcripts are shortened automatically and the full one is saved under runs/ (read it with council_runs)."""
     _guard()
     log = _logger(ctx)
     key = engine.domain_key(domain)
     await log("gathering evidence")
     evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research)
-    return await engine.debate(question, key, rounds, evidence, synthesize, log)
+    return await engine.debate(question, key, rounds, evidence, synthesize, log, cross_exam, detail)
 
 
 @mcp.tool()
@@ -98,24 +142,115 @@ async def council_swarm(
     urls: str = "",
     research: bool = True,
     review: bool = False,
+    detail: str = "auto",
 ) -> str:
-    """Swarm mode for breadth. The chair splits the question into sub questions, many workers research them in
-    parallel across all models (each with its own web research), then the chair merges everything. Set review
-    to true for a red team pass where another seat critiques every report."""
+    """Swarm mode for breadth. The chair splits the question into sub questions, many workers (COUNCIL_SWARM_SEATS,
+    or the domain seats) research them in parallel, each with its own web research, then the chair merges
+    everything. Set review to true for a red team pass where another seat critiques every report."""
     _guard()
     log = _logger(ctx)
     key = engine.domain_key(domain)
     evidence = ""
     if tickers or urls:
         evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=False)
-    return await engine.swarm(question, key, workers, evidence, research, review, True, log)
+    return await engine.swarm(question, key, workers, evidence, research, review, True, log, detail)
+
+
+@mcp.tool()
+async def council_deep(
+    question: str,
+    ctx: Context,
+    domain: str = "general",
+    workers: int = 6,
+    rounds: int = 2,
+    tickers: str = "",
+    urls: str = "",
+    review: bool = True,
+    cross_exam: bool = True,
+    detail: str = "auto",
+) -> str:
+    """Deepest mode: a swarm maps the question first, then the full council debates with the swarm findings added
+    to the evidence pack (with cross examination). Costs roughly a swarm plus a debate. Use for important
+    questions."""
+    _guard()
+    log = _logger(ctx)
+    key = engine.domain_key(domain)
+    await log("gathering evidence")
+    evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=True)
+    return await engine.deep(question, key, workers, rounds, evidence, True, review, cross_exam, log, detail)
+
+
+@mcp.tool()
+async def council_runs(action: str = "list", name: str = "", section: str = "", n: int = 20,
+                       max_chars: int = 20000) -> str:
+    """Saved runs. action list shows recent runs (name, date, mode, domain, question). action read with a name
+    returns that run; add section (for example Chair synthesis, Round 2, Cross examination, Evidence pack) to
+    read only that part."""
+    _guard()
+    if action == "read":
+        if not name:
+            return "Give the run name from council_runs list."
+        try:
+            return runs.read_run(name, section, max_chars)
+        except (ValueError, FileNotFoundError) as e:
+            return str(e)
+    rows = runs.list_runs(n)
+    if not rows:
+        return "No saved runs yet."
+    return "\n".join(
+        f"- {r['name']} | {r.get('date', '')} | {r.get('mode', '')} | {r.get('domain', '')} | "
+        f"{r.get('question', '')[:80]} | {r['kb']} KB"
+        for r in rows
+    )
+
+
+@mcp.tool()
+async def list_templates() -> str:
+    """List the council templates (ready made briefs with their own roles and verdict sections) and their fields."""
+    _guard()
+    out = []
+    for t in templates.TEMPLATES.values():
+        fields = ", ".join(f"{f.key}{'*' if f.required else ''}" + (f" [{'|'.join(f.options)}]" if f.options else "")
+                           for f in t.fields)
+        out.append(f"- {t.key}: {t.title}. {t.tagline}\n  fields (* required): {fields}\n  default mode {t.default_mode}, "
+                   f"roster {t.roster_domain}" + (f"\n  privacy: {t.privacy_note}" if t.privacy_note else ""))
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def council_template(
+    template: str,
+    ctx: Context,
+    inputs_json: str = "{}",
+    mode: str = "",
+    rounds: int = 0,
+    workers: int = 6,
+    research: bool | None = None,
+    cross_exam: bool = True,
+    detail: str = "auto",
+) -> str:
+    """Run a council template: idea (evaluate a new mobile, web, Web3 or AI idea), position (review a stock position
+    you hold), personal (your own financial situation), viral (fact check a viral claim), aijob (will AI replace my
+    job). inputs_json is a JSON object with the template fields (see list_templates). mode is debate, swarm, deep or
+    research (default: the template default). Each template has its own seat roles and verdict sections."""
+    _guard()
+    t = templates.get(template)
+    if not t:
+        return "Unknown template. Use one of: " + ", ".join(templates.TEMPLATES)
+    log = _logger(ctx)
+    try:
+        return await templates.run(t, json.loads(inputs_json or "{}"), mode, rounds, workers, research, True,
+                                   cross_exam, log, detail)
+    except ValueError as e:
+        return str(e)
 
 
 @mcp.tool()
 async def council_research(
     question: str, domain: str = "general", tickers: str = "", urls: str = "", research: bool = True
 ) -> str:
-    """Only gather the numbered evidence pack (search, pages, stock snapshots, communities). No models are called."""
+    """Only gather the numbered evidence pack (search, pages, stock snapshots, SEC EDGAR, Google News,
+    communities). No models are called."""
     _guard()
     key = engine.domain_key(domain)
     return await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research) or "No evidence gathered."
@@ -123,7 +258,7 @@ async def council_research(
 
 @mcp.tool()
 async def web_search(query: str, n: int = 6) -> str:
-    """Search the web (Tavily if configured, else DuckDuckGo)."""
+    """Search the web through the configured chain (Tavily, Exa, Composio, DuckDuckGo)."""
     _guard()
     return _rows(await scrapers.web_search(query, n))
 
@@ -143,6 +278,21 @@ async def stock_snapshot(ticker: str) -> str:
 
 
 @mcp.tool()
+async def sec_filings(ticker: str) -> str:
+    """Recent 10-K, 10-Q and 8-K filings with links, plus five years of revenue, net income, operating cash flow
+    and debt as filed with the SEC (US listed companies only)."""
+    _guard()
+    return await scrapers.edgar_snapshot(ticker)
+
+
+@mcp.tool()
+async def google_news(query: str, n: int = 8) -> str:
+    """Recent news headlines from Google News (title, outlet, date). No key needed."""
+    _guard()
+    return _rows(await scrapers.google_news(query, n))
+
+
+@mcp.tool()
 async def community_search(query: str, source: str = "hn", n: int = 6) -> str:
     """Search Hacker News (source hn) or Reddit (source reddit) for what real users say."""
     _guard()
@@ -154,6 +304,15 @@ async def apify_run(actor_id: str, run_input_json: str = "{}", max_items: int = 
     """Run any Apify actor (for example a LinkedIn, Maps or social scraper) and return its dataset items. Costs Apify credits."""
     _guard()
     return await scrapers.apify_run(actor_id, json.loads(run_input_json or "{}"), max_items)
+
+
+@mcp.tool()
+async def composio_run(tool_slug: str, arguments_json: str = "{}") -> str:
+    """Run one Composio tool (for example EXA_SEARCH, PERPLEXITYAI_SEARCH, COMPOSIO_SEARCH_NEWS). Only slugs in
+    COMPOSIO_ALLOWED_TOOLS run, because Composio can also act on connected accounts. May cost credits."""
+    _guard()
+    data = await scrapers.composio_execute(tool_slug, json.loads(arguments_json or "{}"))
+    return json.dumps(data, ensure_ascii=False)[:20000]
 
 
 @mcp.tool()

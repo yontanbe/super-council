@@ -2,8 +2,9 @@
 
 Most providers speak the OpenAI chat completions dialect, so one small httpx
 client covers OpenAI, OpenRouter, Gemini, Hugging Face, xAI, DeepSeek, Groq,
-Mistral, Together and any custom endpoint. Claude is reached through the local
-Claude Code CLI, so it runs on whatever subscription is logged in there.
+Mistral, Together, Perplexity, Cerebras, Fireworks, SambaNova, local Ollama and
+LM Studio, and any custom endpoint. Claude is reached through the local Claude
+Code CLI, so it runs on whatever subscription is logged in there.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import re
 import shlex
 import shutil
 import tempfile
+import time
 
 import httpx
 
@@ -23,7 +25,9 @@ class ProviderError(RuntimeError):
     pass
 
 
-# provider -> (base url, env var holding the key)
+# provider -> (base url, env var holding the key). An empty key name means the
+# endpoint needs no key (local servers). Any base can be overridden with
+# <PROVIDER>_BASE_URL, for example OLLAMA_BASE_URL=http://192.168.1.20:11434/v1
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
@@ -34,6 +38,12 @@ OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
     "together": ("https://api.together.xyz/v1", "TOGETHER_API_KEY"),
+    "perplexity": ("https://api.perplexity.ai", "PERPLEXITY_API_KEY"),
+    "cerebras": ("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
+    "fireworks": ("https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
+    "sambanova": ("https://api.sambanova.ai/v1", "SAMBANOVA_API_KEY"),
+    "ollama": ("http://localhost:11434/v1", ""),
+    "lmstudio": ("http://localhost:1234/v1", ""),
 }
 
 SPECIAL = ("claude_cli", "anthropic", "mock", "custom")
@@ -43,10 +53,36 @@ def known_providers() -> list[str]:
     return sorted(set(OPENAI_COMPAT) | set(SPECIAL))
 
 
+# ------------------------------------------------------------------ secrets
+
+_SECRET_PATTERNS = (
+    re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{8,}"),
+)
+
+
+def redact(text: str) -> str:
+    """Remove anything that looks like a key before it reaches a transcript."""
+    if not text:
+        return text
+    for name, value in os.environ.items():
+        if value and len(value) > 8 and (name.endswith("_API_KEY") or name.endswith("_TOKEN")):
+            text = text.replace(value, "[redacted]")
+    for pat in _SECRET_PATTERNS:
+        text = pat.sub("[redacted]", text)
+    return text
+
+
+# ------------------------------------------------------------------ credentials
+
 def compat_info(provider: str) -> tuple[str, str] | None:
     if provider == "custom":
         return env("CUSTOM_BASE_URL"), "CUSTOM_API_KEY"
-    return OPENAI_COMPAT.get(provider)
+    info = OPENAI_COMPAT.get(provider)
+    if info is None:
+        return None
+    override = env(f"{provider.upper()}_BASE_URL")
+    return (override or info[0]), info[1]
 
 
 def credential_problem(provider: str) -> str | None:
@@ -65,10 +101,14 @@ def credential_problem(provider: str) -> str | None:
     base, key_name = info
     if not base:
         return "CUSTOM_BASE_URL missing"
-    if not env(key_name):
+    if provider == "custom":
+        return None  # a custom local endpoint may not need a key
+    if key_name and not env(key_name):
         return f"{key_name} missing"
     return None
 
+
+# ------------------------------------------------------------------ http
 
 def _flatten(content) -> str:
     if content is None:
@@ -95,14 +135,22 @@ async def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> 
             if attempt < 2:
                 await asyncio.sleep(2 * (attempt + 1))
                 continue
-            raise ProviderError(f"network error: {e!r}") from e
+            raise ProviderError(redact(f"network error: {e!r}")) from e
         if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
             await asyncio.sleep(2 * (attempt + 1))
             continue
         if r.status_code >= 400:
-            raise ProviderError(f"HTTP {r.status_code}: {r.text[:300]}")
+            raise ProviderError(redact(f"HTTP {r.status_code}: {r.text[:300]}"))
         return r.json()
-    raise ProviderError(f"request failed: {last!r}")
+    raise ProviderError(redact(f"request failed: {last!r}"))
+
+
+def _citations(data: dict) -> list[str]:
+    """Perplexity returns the pages its built in search used."""
+    urls = data.get("citations") or []
+    if not urls:
+        urls = [r.get("url") for r in data.get("search_results") or [] if isinstance(r, dict)]
+    return [u for u in urls if isinstance(u, str) and u][:10]
 
 
 async def _openai_compat(provider, model, system, prompt, max_tokens, temperature, timeout) -> str:
@@ -110,8 +158,10 @@ async def _openai_compat(provider, model, system, prompt, max_tokens, temperatur
     if info is None:
         raise ProviderError(f"unknown provider {provider}")
     base, key_name = info
-    key = env(key_name)
-    if not base or not key:
+    key = env(key_name) if key_name else ""
+    if not base:
+        raise ProviderError("base url missing")
+    if key_name and not key and provider != "custom":
         raise ProviderError(f"{key_name} missing")
     messages = []
     if system:
@@ -124,15 +174,24 @@ async def _openai_compat(provider, model, system, prompt, max_tokens, temperatur
     else:
         payload["max_tokens"] = max_tokens
         payload["temperature"] = temperature
-    headers = {"Authorization": f"Bearer {key}"}
+    headers = {"Authorization": f"Bearer {key or 'none'}"}
     if provider == "openrouter":
         headers["X-Title"] = "Super Council"
+        headers["HTTP-Referer"] = "https://github.com/yontanbe/super-council"
+        order = [x.strip() for x in env("OPENROUTER_PROVIDER_ORDER").split(",") if x.strip()]
+        if order:
+            payload["provider"] = {"order": order}
     data = await _post_json(base.rstrip("/") + "/chat/completions", headers, payload, timeout)
     try:
         content = data["choices"][0]["message"].get("content")
     except (KeyError, IndexError, TypeError, AttributeError):
         raise ProviderError(f"unexpected response: {str(data)[:300]}")
-    return _clean(_flatten(content))
+    text = _clean(_flatten(content))
+    if provider == "perplexity":
+        cites = _citations(data)
+        if cites:
+            text += "\n\nSources (perplexity built in search): " + ", ".join(cites)
+    return text
 
 
 async def _anthropic(model, system, prompt, max_tokens, timeout) -> str:
@@ -155,6 +214,8 @@ async def _anthropic(model, system, prompt, max_tokens, timeout) -> str:
     blocks = data.get("content") or []
     return _clean("".join(b.get("text", "") for b in blocks if b.get("type") == "text"))
 
+
+# ------------------------------------------------------------------ claude cli
 
 _claude_sems: dict[int, asyncio.Semaphore] = {}
 
@@ -198,27 +259,80 @@ async def _claude_cli(model: str, system: str, prompt: str, timeout: float) -> s
                 out, err = await asyncio.wait_for(proc.communicate(full.encode()), timeout)
             except asyncio.TimeoutError:
                 proc.kill()
+                await proc.wait()
                 raise ProviderError("claude CLI timed out")
     if proc.returncode != 0:
-        raise ProviderError(f"claude CLI exit {proc.returncode}: {err.decode()[:300]}")
+        raise ProviderError(redact(f"claude CLI exit {proc.returncode}: {err.decode()[:300]}"))
     return out.decode().strip()
 
 
+# ------------------------------------------------------------------ mock
+
 async def _mock(seat: Seat, system: str, prompt: str) -> str:
-    """Offline provider for tests. mock:fail always errors."""
+    """Offline provider for tests. mock:fail always errors.
+
+    It reacts to a few markers so every engine path can be tested offline."""
     if seat.model == "fail":
+        await asyncio.sleep(env_float("COUNCIL_MOCK_DELAY", 0.01) / 2)
         raise ProviderError("mock failure")
-    await asyncio.sleep(0.01)
+    delay = env_float("COUNCIL_MOCK_DELAY", 0.01)
+    await asyncio.sleep(delay * (0.5 + (sum(map(ord, seat.model + prompt[:40])) % 100) / 100))
     if "JSON array" in prompt:
-        return '["first sub question about the topic", "second sub question about risks", "third sub question about evidence"]'
+        return (
+            '["first sub question about the topic", "second sub question about risks", '
+            '"second sub question about the risks", "third sub question about evidence"]'
+        )
+    if "Reply with the single word OK" in prompt:
+        return "OK"
+    if "QUESTION TO " in prompt and "CROSS EXAMINATION REPLY" not in prompt:
+        m = re.search(r"QUESTION TO ([^:\n]+):", prompt)
+        target = m.group(1).strip() if m else "someone"
+        return f"QUESTION TO {target}: what evidence supports your main claim?"
+    if "CROSS EXAMINATION REPLY" in prompt:
+        return f"[{seat.label}] mock reply: the evidence is thin, I concede part of the point."
     head = prompt.strip().splitlines()[0][:80] if prompt.strip() else ""
-    return f"[{seat.label}] mock answer. Prompt started with: {head}"
+    text = f"[{seat.label}] mock answer. Prompt started with: {head}"
+    if env("COUNCIL_MOCK_RICH") == "1":
+        text = _mock_rich(seat, system, prompt)
+    if "CONFIDENCE:" in system and "CONFIDENCE:" not in text:
+        text += f"\nCONFIDENCE: {5 + sum(map(ord, seat.model)) % 5}/10"
+    return text
 
 
-async def complete(seat: Seat, system: str, prompt: str, *, max_tokens: int | None = None) -> str:
+def _mock_rich(seat: Seat, system: str, prompt: str) -> str:
+    """Longer, realistic looking mock text for UI demos (COUNCIL_MOCK_RICH=1)."""
+    n = sum(map(ord, seat.model)) % 7
+    growth, margin = 12 + n * 3, 18 + n
+    if "chair of a multi-model research council" in system:
+        return (
+            "Where the council agrees\nDemand looks real but concentrated in a few large customers [S1]. "
+            f"Every seat accepts revenue growth near {growth}% as the base case.\n\n"
+            "Where it disagrees and why\nmock/bear and mock/gamma think margins peak this cycle; "
+            "mock/alpha expects operating leverage to carry them higher.\n\n"
+            "Dissent register\n- Margin durability: alpha versus bear. A two year gross margin series would settle it.\n\n"
+            f"Claim check\n- {growth}% growth: verified [S1]\n- {margin * 2}% share gain: UNVERIFIED\n\n"
+            "Confidence (low, medium or high) and why\nMedium. The evidence covers the last year only."
+        )
+    if "Reviewer" in system:
+        return "The report leans on one source [S1]. The share figure has no citation. Missing counter evidence on pricing."
+    return (
+        f"From my seat the core question turns on growth and durability. The evidence shows revenue growth "
+        f"of about {growth}% [S1] and an operating margin near {margin}% [S2].\n\n"
+        f"- Strongest point for: customers keep expanding usage.\n- Strongest point against: a {margin * 2}% "
+        "share figure that I could not verify (unverified).\n- What would change my mind: two quarters of "
+        "slowing net retention.\n\nGAPS: no segment data."
+        + (f"\nCONFIDENCE: {5 + n % 5}/10" if "CONFIDENCE:" in system else "")
+    )
+
+
+# ------------------------------------------------------------------ entry points
+
+async def complete(
+    seat: Seat, system: str, prompt: str, *, max_tokens: int | None = None, timeout: float | None = None
+) -> str:
     max_tokens = max_tokens or env_int("COUNCIL_MAX_TOKENS", 4000)
     temperature = env_float("COUNCIL_TEMPERATURE", 0.6)
-    timeout = env_int("COUNCIL_TIMEOUT", 240)
+    timeout = timeout or env_int("COUNCIL_TIMEOUT", 240)
     p = seat.provider
     if p == "mock":
         return await _mock(seat, system, prompt)
@@ -227,6 +341,20 @@ async def complete(seat: Seat, system: str, prompt: str, *, max_tokens: int | No
     if p == "anthropic":
         return await _anthropic(seat.model, system, prompt, max_tokens, timeout)
     return await _openai_compat(p, seat.model, system, prompt, max_tokens, temperature, timeout)
+
+
+async def ping(seat: Seat, timeout: float = 60) -> tuple[bool, float, str]:
+    """A tiny real call. Returns (ok, seconds, note). 64 tokens, not 5, because
+    reasoning models spend tokens before they answer."""
+    t0 = time.monotonic()
+    try:
+        text = await complete(seat, "", "Reply with the single word OK.", max_tokens=64, timeout=timeout)
+        dt = time.monotonic() - t0
+        if not text.strip():
+            return False, dt, "empty reply (reasoning model? raise COUNCIL_MAX_TOKENS)"
+        return True, dt, text.strip().replace("\n", " ")[:60]
+    except Exception as e:
+        return False, time.monotonic() - t0, redact(str(e))[:200]
 
 
 async def list_models(provider: str) -> list[str]:
@@ -247,10 +375,11 @@ async def list_models(provider: str) -> list[str]:
             )
         else:
             base, key_name = compat_info(provider)  # type: ignore[misc]
+            key = env(key_name) if key_name else ""
             r = await client.get(
-                base.rstrip("/") + "/models", headers={"Authorization": f"Bearer {env(key_name)}"}
+                base.rstrip("/") + "/models", headers={"Authorization": f"Bearer {key or 'none'}"}
             )
     if r.status_code >= 400:
-        raise ProviderError(f"HTTP {r.status_code}: {r.text[:300]}")
+        raise ProviderError(redact(f"HTTP {r.status_code}: {r.text[:300]}"))
     rows = r.json().get("data") or r.json().get("models") or []
     return sorted(str(x.get("id") or x.get("name")) for x in rows if isinstance(x, dict))

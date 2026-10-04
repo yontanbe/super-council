@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from . import engine, scrapers
+from . import engine, runs, scrapers, templates
 from .providers import list_models
 
 
@@ -16,6 +16,41 @@ async def _run(a: argparse.Namespace) -> None:
     if a.cmd == "models":
         print("\n".join(await list_models(a.provider)))
         return
+    if a.cmd == "templates":
+        for t in templates.TEMPLATES.values():
+            print(f"{t.key:10} {t.title}. {t.tagline}")
+            print("           fields: " + ", ".join(f.key + ("*" if f.required else "") for f in t.fields))
+        return
+    if a.cmd == "template":
+        t = templates.get(a.key)
+        if not t:
+            raise SystemExit("unknown template, see: python -m council.cli templates")
+        inputs = dict(x.split("=", 1) for x in a.set if "=" in x)
+
+        async def tlog(m: str) -> None:
+            print(f"... {m}", flush=True)
+
+        research = None if a.research is None else a.research == "on"
+        print(await templates.run(t, inputs, a.mode, a.rounds, a.workers, research, True, True, tlog, "full"))
+        return
+    if a.cmd == "ui":
+        import sys
+
+        from . import web
+
+        sys.argv = ["council-ui", "--port", str(a.port)] + (["--open"] if a.open else [])
+        web.main()
+        return
+    if a.cmd == "doctor":
+        print(await engine.doctor(a.domain, a.scrapers))
+        return
+    if a.cmd == "runs":
+        if a.name:
+            print(runs.read_run(a.name, a.section))
+        else:
+            for r in runs.list_runs(a.n):
+                print(f"{r['name']} | {r.get('mode', '')} | {r.get('domain', '')} | {r.get('question', '')[:80]}")
+        return
     key = engine.domain_key(a.domain)
     if a.cmd == "research":
         print(await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls)))
@@ -26,18 +61,21 @@ async def _run(a: argparse.Namespace) -> None:
 
     if a.cmd == "debate":
         ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research)
-        print(await engine.debate(a.question, key, a.rounds, ev, True, log))
+        print(await engine.debate(a.question, key, a.rounds, ev, True, log, a.cross_exam or None, "full"))
     elif a.cmd == "swarm":
         ev = ""
         if a.tickers or a.urls:
             ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=False)
-        print(await engine.swarm(a.question, key, a.workers, ev, not a.no_research, a.review, True, log))
+        print(await engine.swarm(a.question, key, a.workers, ev, not a.no_research, a.review, True, log, "full"))
+    elif a.cmd == "deep":
+        ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research)
+        print(await engine.deep(a.question, key, a.workers, a.rounds, ev, not a.no_research, True, True, log, "full"))
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="council")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("debate", "swarm", "research"):
+    for name in ("debate", "swarm", "deep", "research"):
         s = sub.add_parser(name)
         s.add_argument("question")
         s.add_argument("--domain", default="general")
@@ -45,13 +83,34 @@ def main() -> None:
         s.add_argument("--urls", default="")
         if name != "research":
             s.add_argument("--no-research", action="store_true")
-        if name == "debate":
+        if name in ("debate", "deep"):
             s.add_argument("--rounds", type=int, default=2)
+        if name == "debate":
+            s.add_argument("--cross-exam", action="store_true")
+        if name in ("swarm", "deep"):
+            s.add_argument("--workers", type=int, default=8 if name == "swarm" else 6)
         if name == "swarm":
-            s.add_argument("--workers", type=int, default=8)
             s.add_argument("--review", action="store_true")
     m = sub.add_parser("models")
     m.add_argument("provider")
+    d = sub.add_parser("doctor")
+    d.add_argument("--domain", default="")
+    d.add_argument("--scrapers", action="store_true")
+    sub.add_parser("templates")
+    tp = sub.add_parser("template")
+    tp.add_argument("key")
+    tp.add_argument("--set", action="append", default=[], help="field=value, repeat for each field")
+    tp.add_argument("--mode", default="")
+    tp.add_argument("--rounds", type=int, default=0)
+    tp.add_argument("--workers", type=int, default=6)
+    tp.add_argument("--research", choices=("on", "off"), default=None)
+    u = sub.add_parser("ui")
+    u.add_argument("--port", type=int, default=8765)
+    u.add_argument("--open", action="store_true")
+    r = sub.add_parser("runs")
+    r.add_argument("name", nargs="?", default="")
+    r.add_argument("--section", default="")
+    r.add_argument("-n", type=int, default=20)
     asyncio.run(_run(p.parse_args()))
 
 

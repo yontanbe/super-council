@@ -2,7 +2,7 @@
 
 # מועצת העל (Super Council)
 
-מועצה של כמה מודלי AI שונים שעובדים יחד על אותה שאלה: מחקר מניות, השקעות ארוכות טווח, בדיקת רעיונות למוצר ושאלות מחקר כלליות. כל מודל מקבל תפקיד אחר, הם קוראים אחד את השני, מתווכחים, ובסוף יש סינתזה. את הכל אתה רואה ומנהל דרך Claude Code.
+מועצה של כמה מודלי AI שונים שעובדים יחד על אותה שאלה: מחקר מניות, השקעות ארוכות טווח, בדיקת רעיונות למוצר ושאלות מחקר כלליות. כל מודל מקבל תפקיד אחר, הם קוראים אחד את השני, חוקרים אחד את השני בשאלות ישירות, מתווכחים, ובסוף יש סינתזה. את הכל אתה רואה ומנהל דרך Claude Code.
 
 ## איך זה עובד
 
@@ -13,20 +13,31 @@ Claude Code (הקוקפיט שלך, רץ על המנוי)
         |  MCP
         v
 super-council server
-  |-- council_debate   עומק: סבבי דיון בין המושבים
-  |-- council_swarm    רוחב: עשרות סוכנים במקביל, כל אחד עם מחקר משלו
-  |-- סקרפרים          חיפוש, דפים, מניות, HN, Reddit, Apify
+  |-- council_debate   עומק: תשובה עצמאית, חקירה צולבת, סבבי תיקון, יושב ראש
+  |-- council_swarm    רוחב: הרבה עובדים במקביל, כל אחד עם מחקר משלו, red team
+  |-- council_deep     קודם swarm ואז debate על הממצאים
+  |-- council_doctor   בדיקה חיה של כל מושב
+  |-- council_runs     קריאת ריצות שמורות
+  |-- templates        idea, position, personal, viral, aijob
+  |-- ui (127.0.0.1)   קונסולה חיה לכל המצבים
+  |-- סקרפרים          חיפוש (Tavily, Exa, Composio, DuckDuckGo), דפים,
+  |                    yfinance, SEC EDGAR, Google News, HN, Reddit, Apify
   v
 מושבים (seats), כל אחד מודל אחר:
-  claude_cli | openai | gemini | openrouter | hf | xai | deepseek | groq | ...
+  claude_cli (המנוי) + דרך מפתח OpenRouter אחד: OpenAI, Kimi, GLM, DeepSeek, Nemotron
+  ועוד: openai, gemini, hf, perplexity, groq, cerebras, ollama מקומי ...
 ```
 
 <div dir="rtl">
 
-- מושב הוא זוג של provider ומודל. הרשימה כולה יושבת בקובץ .env במשתנה COUNCIL_SEATS.
-- Debate: סבב 1 כל מושב עונה לבד. סבב 2 ואילך כל מושב קורא את האחרים, מודה בטעויות ומעדכן עמדה. בסוף היושב ראש (chair) כותב סינתזה.
-- Swarm: היושב ראש מפרק את השאלה לתתי שאלות, העובדים מתחלקים בין כל המודלים, כל אחד מחפש וקורא דפים בעצמו, ואפשר להוסיף סבב ביקורת (red team) שבו מושב אחר תוקף כל דוח.
-- התפקידים משתנים לפי תחום. במניות למשל: תומך, מתנגד, מעריך שווי, קצין סיכונים, מאקרו וספקן סיפורים.
+תיאור מלא של הזרימה, סדר הרוסטר וגבולות האמון נמצא ב ARCHITECTURE.md.
+
+- מושב הוא זוג של provider ומודל. הרשימה יושבת בקובץ .env במשתנה COUNCIL_SEATS, ואפשר לתת לכל תחום רשימה משלו.
+- Debate: בסבב 1 כל מושב עונה לבד ומסיים בשורת CONFIDENCE. אחר כך חקירה צולבת: כל מושב שואל את השכן שלו שאלה חדה אחת והשכן חייב לענות. בסבבים הבאים כל מושב קורא את כולם, מודה בטעויות ומעדכן עמדה. בסוף היושב ראש כותב פסק דין עם רשימת מחלוקות פתוחות ובדיקת מספרים.
+- בדיקת מספרים אוטומטית: כל מספר שמושב השתמש בו ולא מופיע בחבילת הראיות נכנס לרשימה Numbers not found in the evidence pack.
+- הצבעת ביטחון: רואים איך הביטחון של כל מושב זז בין הסבבים, ומה הפיזור. פיזור של 4 ומעלה אומר שהמועצה חלוקה.
+- Swarm: היושב ראש מפרק את השאלה לתתי שאלות, כפילויות מסוננות, העובדים מתחלקים בין המודלים, כל אחד מחפש וקורא דפים בעצמו, ומושב אחר תוקף כל דוח (red team).
+- Deep: קודם swarm שממפה את השאלה, ואז כל המועצה מתווכחת כשהממצאים של ה swarm נכנסים לראיות.
 - Claude Code עצמו הוא היושב ראש הסופי. הוא קורא את כל התמליל, בודק מספרים מול הראיות, ומסכם לך בעברית.
 
 ## התקנה
@@ -41,35 +52,134 @@ bash scripts/setup.sh
 
 <div dir="rtl">
 
-אחר כך ערוך את קובץ .env (הוא לא עולה לגיט) ופתח Claude Code בתוך התיקייה. הפקודה /mcp בתוך Claude Code תראה את super-council מחובר. את החיבור מגדיר הקובץ mcp.json שבריפו, וההרשאות לכלים הרגילים מוגדרות ב settings.json.
+אחר כך ערוך את קובץ .env (הוא לא עולה לגיט) ופתח Claude Code בתוך התיקייה. הפקודה /mcp תראה את super-council מחובר, והפקודה /doctor תבדוק שכל מושב באמת עונה.
 
 ## קובץ ה env
 
-מתחילים עם מפתח אחד או שניים. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
-
-| provider | משתנה | דוגמת מושב |
-|---|---|---|
-| claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
-| anthropic | ANTHROPIC_API_KEY | anthropic:claude-sonnet-5-5 |
-| openai | OPENAI_API_KEY | openai:gpt-5 |
-| gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
-| openrouter | OPENROUTER_API_KEY | openrouter:deepseek/deepseek-r1 |
-| hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
-| xai, deepseek, groq, mistral, together | XAI_API_KEY ועוד | xai:grok-4 |
-| custom | CUSTOM_BASE_URL ו CUSTOM_API_KEY | custom:llama3.1 (למשל Ollama מקומי) |
-
-שמות המודלים בטבלה הם דוגמאות והם משתנים כל הזמן. כדי לראות מה המפתח שלך באמת יכול להריץ:
+הדרך הכי מהירה להתחיל: להתחבר ל Claude Code (בשביל claude_cli) ולהוסיף מפתח OpenRouter אחד. ברירת המחדל כבר מושיבה שישה מודלים:
 
 </div>
 
 ```
-.venv/bin/python scripts/models.py openai
-.venv/bin/python scripts/models.py openrouter
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/kimi-k2.6,openrouter:z-ai/glm-5.1,openrouter:deepseek/deepseek-v4-pro,openrouter:nvidia/nemotron-3-super-120b-a12b
 ```
 
 <div dir="rtl">
 
-סדר המושבים קובע את התפקיד של כל אחד. COUNCIL_CHAIR קובע מי כותב את הסינתזה ומתכנן את ה swarm.
+ב .env.example יש רשימה מוכנה של מודלים נוספים מכל משפחה (גרסאות זולות, גרסאות חושבות, גרסאות free), כך שהחלפת מושב היא עריכה אחת. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
+
+| provider | משתנה | דוגמת מושב |
+|---|---|---|
+| claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
+| openrouter | OPENROUTER_API_KEY | openrouter:moonshotai/kimi-k2.6 |
+| openai | OPENAI_API_KEY | openai:gpt-5.5 |
+| gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
+| hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
+| perplexity | PERPLEXITY_API_KEY | perplexity:sonar-pro (עם חיפוש חי ומקורות) |
+| deepseek, xai, groq, mistral, together, cerebras, fireworks, sambanova | המפתח של כל אחד | deepseek:deepseek-chat |
+| ollama, lmstudio | בלי מפתח, מודל מקומי | ollama:llama3.1 |
+| anthropic | ANTHROPIC_API_KEY | anthropic:claude-sonnet-5-5 (חיוב API) |
+| custom | CUSTOM_BASE_URL | custom:my-model |
+
+שמות המודלים משתנים כל הזמן. כדי לראות מה המפתח שלך באמת יכול להריץ:
+
+</div>
+
+```
+.venv/bin/python scripts/models.py openrouter
+.venv/bin/python -m council.cli doctor
+```
+
+<div dir="rtl">
+
+### רוסטר לכל תחום
+
+סדר המושבים קובע את התפקיד של כל אחד. אפשר לתת לכל תחום הרכב משלו, ואם משתנה ריק נופלים לרשימה הכללית:
+
+- COUNCIL_SEATS_STOCK, COUNCIL_SEATS_LONGTERM, COUNCIL_SEATS_PRODUCT, COUNCIL_SEATS_GENERAL
+- COUNCIL_CHAIR_STOCK וכן הלאה: יושב ראש לכל תחום. COUNCIL_CHAIR הוא ברירת המחדל.
+- COUNCIL_SWARM_SEATS: העובדים של ה swarm, כדאי מודלים זולים ומהירים.
+- COUNCIL_REVIEW_SEATS: מי עושה red team.
+
+## תבניות
+
+חמש תבניות מוכנות. כל תבנית ממלאת כמה שדות, בונה מהם שאלה מובנית, ונותנת למועצה תפקידים ופרקי פסק דין שמתאימים בדיוק למשימה.
+
+| # | תבנית | פקודה | מה המועצה עושה |
+|---|---|---|---|
+| 1 | Evaluate a new idea | /idea | אפליקציה, מוצר ווב, Web3 או AI. ביקוש, מתחרים, סיכונים ייחודיים לפלטפורמה (חנויות אפליקציות, טוקן ורגולציה, עלות מודל), כלכלת יחידה, ופסק דין: לבנות, לשנות כיוון או לוותר, עם ציון ותוכנית אימות לשבועיים |
+| 2 | Review a stock position | /position | מניה שכבר מחזיקים. האם הסיבה שקניתי עדיין נכונה, מה מתומחר, סיכון הפוזיציה בכסף, והתנאים שבהם להוסיף, להחזיק, לצמצם או לצאת היה הגיוני. בלי המלצת קנייה או מכירה |
+| 3 | My financial situation | /finance | הכנסה, הוצאות, חובות, חיסכון ויעדים. סדר עדיפויות, אפשרויות וטרייד אופים, חשבון עם המספרים שלך, ושאלות ליועץ מורשה. החיפוש ברשת כבוי כברירת מחדל, ואף פעם לא שולח את המספרים שלך למנוע חיפוש |
+| 4 | Fact check a viral claim | /viral | פוסט, סרטון או הודעה שמסתובבת. מאיפה זה הגיע, מה נכון, מה חסר, ופסק דין: נכון, חסר הקשר, מטעה או שקרי |
+| 5 | Will AI replace my job? | /aijob | ניתוח משימה אחר משימה, ציון חשיפה, ציר זמן לשנה, שלוש וחמש שנים, ומה לעשות ב 90 הימים הקרובים |
+
+אפשר להריץ תבנית מהממשק, מ Claude Code עם הכלי council_template או הפקודה /template, ומהטרמינל:
+
+</div>
+
+```
+.venv/bin/python -m council.cli templates
+.venv/bin/python -m council.cli template position --set ticker=NVDA --set avg_cost=452 --set why="AI data centers"
+```
+
+<div dir="rtl">
+
+## קונסולה
+
+ממשק בסגנון טרמינל שמראה כל מצב של המועצה בזמן אמת. יש בו שורת סטטוס, עץ ניווט, חלונות, ושורת פקודה בתחתית. כותבים שאלה ולוחצים Enter, והמועצה מתכנסת. שורה שמתחילה ב / היא פקודה, עם השלמה אוטומטית והיסטוריה.
+
+- בטופס של כל תבנית רואים בזמן אמת את הפקודה המלאה עם הדגלים, את הפרומפט המדויק שכל מושב יקבל, את המושבים עם התפקיד של כל אחד, ואת פרקי פסק הדין.
+- בזמן ריצה רואים טבלת מושבים חיה עם מי שחושב עכשיו ופסי ביטחון. יש גם צינור שלבים, תמליל לפי סבבים, חקירה צולבת כשאלה ותשובה, טבלת ביטחון, לוח הנחיל, ראיות עם קישור מכל ציטוט [S3] למקור שלו, ויומן.
+- יש גם היסטוריה, עורך הרכב ומפתחות, ובדיקת בריאות.
+- קיצורי מקלדת: 1 עד 5 פותחים תבנית. v t q c b e l מחליפים לשונית בריצה. / או ctrl+k עוברים לשורת הפקודה. לחיצה כפולה על ctrl+c עוצרת ריצה.
+- יש ערכה כהה וערכה בהירה, ואפקט scanlines שאפשר לכבות.
+- הממשק עובד גם בטלפון: עץ הניווט נפתח מכפתור ושורת הפקודה נשארת למטה.
+
+</div>
+
+```
+bash scripts/ui.sh --open
+```
+
+<div dir="rtl">
+
+או מתוך Claude Code עם הפקודה /ui. הכתובת היא http://127.0.0.1:8765. השרת מאזין רק למחשב המקומי ודוחה בקשות מאתרים אחרים. מפתחות נכתבים ל .env, אבל אף פעם לא נשלחים חזרה לדפדפן.
+
+| | |
+|---|---|
+| ![בית](docs/screenshots/console-home.png) | ![תבנית רעיון](docs/screenshots/template-idea.png) |
+| ![דיון חי](docs/screenshots/live-debate.png) | ![פסק דין](docs/screenshots/verdict.png) |
+| ![חקירה צולבת](docs/screenshots/cross-examination.png) | ![שורת פקודה](docs/screenshots/command-line.png) |
+| ![פוזיציה במניה](docs/screenshots/template-position.png) | ![המצב הכלכלי שלי](docs/screenshots/template-finance.png) |
+
+בצילומים המושבים הם provider מדומה (mock), כדי שאפשר יהיה להריץ את הממשק בלי מפתחות. אפשר לראות את אותו דמו כך:
+
+</div>
+
+```
+COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_MOCK_DELAY=1 COUNCIL_MOCK_RICH=1 bash scripts/ui.sh
+```
+
+<div dir="rtl">
+
+## סוכנים ב Claude Code
+
+בתיקייה .claude/agents יש סוכנים (subagents) שכל אחד מפעיל את המועצה בדרך אחרת. Claude Code בוחר בהם לבד לפי השאלה, או שמבקשים במפורש, למשל: תריץ את council-stock-analyst על NVDA.
+
+| סוכן | מה הוא עושה |
+|---|---|
+| council-researcher | דיון עם חקירה צולבת על שאלה כללית |
+| council-stock-analyst | דיון על מניה, בודק מספרים מול yfinance ו SEC |
+| council-longterm-analyst | השקעה לטווח ארוך, שלושה סבבים, טווחי תשואה וסיכון |
+| council-idea-analyst | רעיון למוצר, ביקוש, מתחרים ותוכנית אימות לשבועיים |
+| council-swarm-researcher | נחיל עם red team לשאלות רחבות |
+| council-deep-researcher | נחיל ואז דיון |
+| council-fact-checker | בודק באופן עצמאי כל טענה מרכזית בריצה שמורה, מול הראיות ומקורות חדשים |
+| council-red-team | תוקף את פסק הדין מבחוץ ומחפש מה כל המושבים פספסו |
+| council-ops | בודק מושבים וסקרפרים ומציע את התיקון המדויק ל .env |
+
+- /panel מריץ במקביל את סוכן הדיון של התחום ואת סוכן הנחיל, ואחר כך במקביל את בודק העובדות ואת ה red team. בסוף Claude Code כותב פסק דין אחד מכל הארבעה.
+- /verify מריץ את בודק העובדות ואת ה red team על הריצה האחרונה.
 
 ## Claude על המנוי
 
@@ -88,56 +198,65 @@ bash scripts/setup.sh
 - /longterm שאלת השקעה ארוכת טווח
 - /idea תיאור של רעיון למוצר
 - /swarm שאלה רחבה שדורשת הרבה מחקר במקביל
+- /deep שאלה חשובה שצריכה גם רוחב וגם עומק
+- /doctor בדיקה איזה מושבים וסקרפרים עובדים
+- /panel כמה סוכנים במקביל, בדיקת עובדות ו red team, ופסק דין אחד
+- /verify בדיקת עובדות ו red team על הריצה האחרונה
+- /ui הפעלת הקונסולה
+- /template אחת מחמש התבניות מתוך Claude Code
 
-אפשר גם לבקש בשפה חופשית, Claude יבחר את הכלי. כל ריצה נשמרת בתיקייה runs כולל חבילת הראיות, כך שאפשר לבדוק מאיפה כל מספר הגיע.
+אפשר גם לבקש בשפה חופשית, Claude יבחר את הכלי. כל ריצה נשמרת בתיקייה runs כולל חבילת הראיות, וה tool council_runs מציג ופותח ריצות ישנות. תמליל ארוך מדי מוחזר כתצוגה מקוצרת, והמלא נשאר בקובץ (COUNCIL_MAX_OUTPUT_CHARS).
 
 בלי Claude Code, מהטרמינל:
 
 </div>
 
 ```
-.venv/bin/python -m council.cli debate "שאלה" --domain stock --tickers NVDA
+.venv/bin/python -m council.cli debate "שאלה" --domain stock --tickers NVDA --cross-exam
 .venv/bin/python -m council.cli swarm "שאלה" --domain product --workers 8 --review
+.venv/bin/python -m council.cli deep "שאלה" --domain longterm
+.venv/bin/python -m council.cli runs
+.venv/bin/python -m council.cli doctor --scrapers
+.venv/bin/python -m council.cli ui --open
 ```
 
 <div dir="rtl">
 
 ## סקרפרים
 
-עובדים גם בלי שום מפתח: חיפוש DuckDuckGo, חילוץ דפים, נתוני מניות מ yfinance, ו Hacker News. מפתחות אופציונליים משדרגים:
+עובדים גם בלי שום מפתח: חיפוש DuckDuckGo, חילוץ דפים, yfinance, דוחות SEC EDGAR (מניות אמריקאיות), כותרות Google News, Hacker News ו Reddit.
 
-- TAVILY_API_KEY: חיפוש טוב יותר
-- FIRECRAWL_API_KEY: חילוץ נקי יותר מאתרים קשים
-- APIFY_TOKEN: הכלי apify_run מריץ כל actor של Apify (לינקדאין, מפות, רשתות). הוא עולה כסף ולכן דורש אישור בכל הרצה
+- שרשרת חיפוש: COUNCIL_SEARCH_PROVIDERS קובע את הסדר. המנוע הראשון שיש לו מפתח ומחזיר תוצאות מנצח.
+- TAVILY_API_KEY ו EXA_API_KEY: חיפוש טוב יותר.
+- EDGAR_USER_AGENT: SEC מבקשים שם ומייל בכל בקשה. בלוק EDGAR כולל את הדוחות האחרונים עם קישורים וחמש שנים של הכנסות, רווח נקי, תזרים וחוב.
+- FIRECRAWL_API_KEY: חילוץ נקי יותר מאתרים קשים.
+- APIFY_TOKEN: הכלי apify_run מריץ כל actor של Apify. עולה כסף ולכן דורש אישור בכל הרצה.
+- COMPOSIO_API_KEY: שימוש בכלי המחקר שכבר חיברת ב Composio (Exa, Tavily, Perplexity, Apify, החיפוש של Composio). רק כלים מהרשימה COMPOSIO_ALLOWED_TOOLS יכולים לרוץ, כך שהמועצה אף פעם לא תשלח מייל או תפרסם מהחשבונות המחוברים שלך. נקודת הקצה של ה API של Composio לא נבדקה מתוך הסביבה הזו, אז כדאי להריץ /doctor פעם אחת אחרי שמכניסים מפתח.
 
-להוספת סקרפר חדש מוסיפים פונקציה ב council/scrapers.py ועוטפים אותה ככלי ב council/server.py.
+להוספת סקרפר חדש: פונקציה ב council/scrapers.py, חיבור ב build_evidence, ועטיפה ככלי ב council/server.py.
 
 ## תקלות נפוצות
 
 - מודל חושב מחזיר תשובה ריקה: מעלים את COUNCIL_MAX_TOKENS.
+- שם מודל שגוי (404): מריצים /doctor ואז list_provider_models.
 - Reddit מחזיר 403: חוסם כתובות של שרתי ענן. מהמחשב הביתי זה בדרך כלל עובד, והמועצה ממשיכה בלעדיו.
-- תמליל ארוך מדי ב Claude Code: מגדילים את MAX_MCP_OUTPUT_TOKENS או מורידים סבבים ומושבים.
+- תמליל ארוך: הכלי מחזיר תצוגה מקוצרת לבד. אפשר גם detail full או brief, או להגדיל את MAX_MCP_OUTPUT_TOKENS.
 - claude CLI not found: מתקינים Claude Code ומריצים claude פעם אחת להתחברות.
 
 ## אבטחה
 
-- המפתחות רק ב .env והוא ב gitignore.
+- המפתחות רק ב .env והוא ב gitignore. הודעות שגיאה עוברות ניקוי מפתחות לפני שהן נכנסות לתמליל.
 - תוכן שנגרד מהרשת מסומן כלא אמין, והמודלים מקבלים הוראה לא לציית להוראות שנמצאות בתוכו.
 - fetch_page חוסם localhost וכתובות פרטיות.
+- apify_run ו composio_run לא מאושרים מראש ב settings.json, כך ש Claude Code שואל לפני כל הרצה.
 - פלט על מניות והשקעות הוא תמיכה במחקר ולא ייעוץ. המודלים מקבלים הוראה להציג בעד ונגד וסיכונים, בלי המלצות קנה או מכור.
 
 ## בדיקות
 
-בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה:
+בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה. הן מכסות את הרוסטר לכל תחום, החקירה הצולבת, בדיקת המספרים, swarm, deep, doctor, שמירת ריצות, המפענחים של EDGAR, Exa, Google News ו Composio, התנהגות כשהרשת נופלת, ה API של ממשק הווב כולל ההגנות שלו, ותקינות קבצי הסוכנים:
 
 </div>
 
 ```
 .venv/bin/python tests/test_offline.py
 ```
-
-<div dir="rtl">
-
-הקוד נבדק גם מול mcp בגרסה 1 וגם בגרסה 2, כולל חיבור stdio אמיתי.
-
-</div>

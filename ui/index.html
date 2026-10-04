@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Super Council Console</title>
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23090c11'/%3E%3Ctext x='5' y='23' font-family='monospace' font-size='20' font-weight='700' fill='%23ffb547'%3E%E2%9D%AF%3C/text%3E%3Crect x='19' y='19' width='8' height='4' fill='%23ffb547'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/ui/styles.css">
+<script>
+  try {
+    const t = localStorage.getItem("council-theme"); if (t) document.documentElement.dataset.theme = t;
+    if (localStorage.getItem("council-crt") !== "0") document.documentElement.classList.add("crt-on");
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div class="shell">
+  <header class="top" id="top"></header>
+  <nav class="tree" id="tree" aria-label="Navigation"></nav>
+  <main class="pane" id="pane"><div class="view" id="view"></div></main>
+  <div class="cmd" id="cmd">
+    <div class="suggest hide" id="suggest" role="listbox"></div>
+    <form id="cmdform" autocomplete="off">
+      <label class="ps" for="cmdin" id="ps">council@local:<i>~</i><b> ❯</b></label>
+      <input id="cmdin" spellcheck="false" placeholder="type a question and press Enter to convene the council, or / for commands" aria-label="Command line">
+      <span class="hint">⏎ run · / commands · ↑ history</span>
+    </form>
+  </div>
+  <footer class="keys" id="keys"></footer>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>
