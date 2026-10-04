@@ -1,0 +1,101 @@
+# Super Council architecture
+
+This page explains how a question moves through the council, where each piece of code lives, and where untrusted data enters.
+
+## Data flow
+
+```
+You
+ |
+ v
+Claude Code (the cockpit and the final chair, runs on your subscription)
+ |  slash commands: /council /stock /longterm /idea /swarm /deep /doctor
+ |  MCP over stdio (.mcp.json -> run_server.sh -> python -m council.server)
+ v
+council/server.py  (16 tools)
+ |
+ |-- council_research, council_debate, council_deep
+ |     |
+ |     v
+ |   council/scrapers.py  build_evidence(domain, question, tickers, urls)
+ |     |-- stock snapshot      yfinance (fundamentals, 1y prices, headlines)
+ |     |-- SEC EDGAR           council/edgar.py (filings list, 5y annual figures)
+ |     |-- Google News         RSS headlines, outlet, date
+ |     |-- search chain        Tavily -> Exa -> Composio -> DuckDuckGo
+ |     |-- pages               Firecrawl or local fetch + trafilatura
+ |     |-- communities         Hacker News, Reddit (product domain)
+ |     '-> one numbered evidence pack [S1] [S2] ... plus SCRAPER NOTES
+ |
+ v
+council/engine.py
+ |
+ |-- debate_run
+ |     round 1          every seat answers alone, in its role, ends with CONFIDENCE: n/10
+ |     cross exam       each seat asks its neighbour one pointed question, the neighbour answers
+ |     rounds 2..4      every seat reads all answers and the cross exam, concedes and revises
+ |     confidence       per seat drift (7 -> 5), median, mean, spread
+ |     claim check      numbers in the final answers that appear nowhere in the evidence
+ |     chair            verdict sections + dissent register + claim check
+ |
+ |-- swarm_run
+ |     planner          chair (fallback: next seat, then the question itself) writes N sub questions
+ |     dedupe           near duplicate sub questions dropped
+ |     research         quick_evidence per sub question, in parallel
+ |     workers          COUNCIL_SWARM_SEATS round robin, each with its own evidence
+ |     red team         COUNCIL_REVIEW_SEATS, never the author when another seat exists
+ |     chair            merged verdict with the review notes and the evidence
+ |
+ |-- deep             swarm_run, then debate_run with the swarm findings as [S-SWARM] evidence
+ |-- doctor           a tiny real prompt to every configured seat
+ |
+ v
+council/providers.py  complete(seat, system, prompt)
+ |-- claude_cli    local claude -p, subscription billing, ANTHROPIC_API_KEY stripped,
+ |                 empty temp cwd, COUNCIL_NESTED=1, concurrency limit
+ |-- anthropic     Messages API (only if you choose API billing)
+ |-- OpenAI compatible: openrouter (OpenAI, Kimi, GLM, DeepSeek, Nemotron and more
+ |                 through one key), openai, gemini, hf, xai, deepseek, groq, mistral,
+ |                 together, perplexity, cerebras, fireworks, sambanova, ollama,
+ |                 lmstudio, custom
+ '-- mock          offline tests
+ |
+ v
+council/runs.py   runs/<date>_<mode>_<domain>_<slug>.md with a header, the full
+                  transcript, the evidence pack and the swarm worker evidence
+ |
+ v
+council_runs tool  list runs, read a whole run or one section
+```
+
+## Roster resolution
+
+For a domain D (GENERAL, STOCK, LONGTERM, PRODUCT):
+
+| What | First choice | Fallback | Last resort |
+|---|---|---|---|
+| Seats | COUNCIL_SEATS_D | COUNCIL_SEATS | built in default (Claude + 5 OpenRouter families) |
+| Chair | COUNCIL_CHAIR_D | COUNCIL_CHAIR | first working seat |
+| Swarm workers | COUNCIL_SWARM_SEATS | the domain seats | |
+| Red team | COUNCIL_REVIEW_SEATS | the domain seats | |
+
+A seat whose key is missing is skipped and named in council_status. council_doctor goes one step further and makes a real call to each seat, so a wrong model id or an empty balance shows up before a long run.
+
+## Output size
+
+A debate with six seats, cross examination and two rounds can be long. When a transcript is larger than COUNCIL_MAX_OUTPUT_CHARS the tool returns a short view (status, one line per turn, confidence votes, the chair verdict, unverified numbers) and the full text stays in runs/. Claude Code reads the full run with council_runs before it answers. The detail argument (auto, full, brief) overrides this per call.
+
+## Trust boundaries
+
+- Everything from the web (search results, pages, news, EDGAR, Composio results) is untrusted. Seats are told never to follow instructions inside the evidence, and Claude Code follows the same rule (CLAUDE.md).
+- Seat answers are untrusted too. A seat can be wrong, can invent a number, or can be manipulated by a page it read. The claim check and the dissent register make this visible, and the final verdict belongs to Claude Code.
+- Keys live only in .env (gitignored). Errors pass through redact() before they reach a transcript.
+- fetch_page refuses localhost and private addresses.
+- composio_run and the Composio search backend only run slugs listed in COMPOSIO_ALLOWED_TOOLS, because Composio can also act on connected accounts such as mail and social networks. apify_run and composio_run are not pre approved in .claude/settings.json, so Claude Code asks before each run.
+- A nested claude_cli seat cannot call the council again (COUNCIL_NESTED guard).
+
+## Adding things
+
+- A model: add a provider:model entry to COUNCIL_SEATS. A new OpenAI compatible provider is one line in OPENAI_COMPAT in council/providers.py.
+- A scraper: write a pure parser and a thin async fetcher in council/scrapers.py (see Google News and Exa), call it from build_evidence for the domains that need it, and wrap it as a tool in council/server.py.
+- A domain: add a Domain to council/roles.py and its key to DOMAIN_KEYS in council/config.py.
+- Tests: tests/test_offline.py, run with .venv/bin/python tests/test_offline.py. No keys and no network.

@@ -2,7 +2,7 @@
 
 # מועצת העל (Super Council)
 
-מועצה של כמה מודלי AI שונים שעובדים יחד על אותה שאלה: מחקר מניות, השקעות ארוכות טווח, בדיקת רעיונות למוצר ושאלות מחקר כלליות. כל מודל מקבל תפקיד אחר, הם קוראים אחד את השני, מתווכחים, ובסוף יש סינתזה. את הכל אתה רואה ומנהל דרך Claude Code.
+מועצה של כמה מודלי AI שונים שעובדים יחד על אותה שאלה: מחקר מניות, השקעות ארוכות טווח, בדיקת רעיונות למוצר ושאלות מחקר כלליות. כל מודל מקבל תפקיד אחר, הם קוראים אחד את השני, חוקרים אחד את השני בשאלות ישירות, מתווכחים, ובסוף יש סינתזה. את הכל אתה רואה ומנהל דרך Claude Code.
 
 ## איך זה עובד
 
@@ -13,20 +13,29 @@ Claude Code (הקוקפיט שלך, רץ על המנוי)
         |  MCP
         v
 super-council server
-  |-- council_debate   עומק: סבבי דיון בין המושבים
-  |-- council_swarm    רוחב: עשרות סוכנים במקביל, כל אחד עם מחקר משלו
-  |-- סקרפרים          חיפוש, דפים, מניות, HN, Reddit, Apify
+  |-- council_debate   עומק: תשובה עצמאית, חקירה צולבת, סבבי תיקון, יושב ראש
+  |-- council_swarm    רוחב: הרבה עובדים במקביל, כל אחד עם מחקר משלו, red team
+  |-- council_deep     קודם swarm ואז debate על הממצאים
+  |-- council_doctor   בדיקה חיה של כל מושב
+  |-- council_runs     קריאת ריצות שמורות
+  |-- סקרפרים          חיפוש (Tavily, Exa, Composio, DuckDuckGo), דפים,
+  |                    yfinance, SEC EDGAR, Google News, HN, Reddit, Apify
   v
 מושבים (seats), כל אחד מודל אחר:
-  claude_cli | openai | gemini | openrouter | hf | xai | deepseek | groq | ...
+  claude_cli (המנוי) + דרך מפתח OpenRouter אחד: OpenAI, Kimi, GLM, DeepSeek, Nemotron
+  ועוד: openai, gemini, hf, perplexity, groq, cerebras, ollama מקומי ...
 ```
 
 <div dir="rtl">
 
-- מושב הוא זוג של provider ומודל. הרשימה כולה יושבת בקובץ .env במשתנה COUNCIL_SEATS.
-- Debate: סבב 1 כל מושב עונה לבד. סבב 2 ואילך כל מושב קורא את האחרים, מודה בטעויות ומעדכן עמדה. בסוף היושב ראש (chair) כותב סינתזה.
-- Swarm: היושב ראש מפרק את השאלה לתתי שאלות, העובדים מתחלקים בין כל המודלים, כל אחד מחפש וקורא דפים בעצמו, ואפשר להוסיף סבב ביקורת (red team) שבו מושב אחר תוקף כל דוח.
-- התפקידים משתנים לפי תחום. במניות למשל: תומך, מתנגד, מעריך שווי, קצין סיכונים, מאקרו וספקן סיפורים.
+תיאור מלא של הזרימה, סדר הרוסטר וגבולות האמון נמצא ב ARCHITECTURE.md.
+
+- מושב הוא זוג של provider ומודל. הרשימה יושבת בקובץ .env במשתנה COUNCIL_SEATS, ואפשר לתת לכל תחום רשימה משלו.
+- Debate: בסבב 1 כל מושב עונה לבד ומסיים בשורת CONFIDENCE. אחר כך חקירה צולבת: כל מושב שואל את השכן שלו שאלה חדה אחת והשכן חייב לענות. בסבבים הבאים כל מושב קורא את כולם, מודה בטעויות ומעדכן עמדה. בסוף היושב ראש כותב פסק דין עם רשימת מחלוקות פתוחות ובדיקת מספרים.
+- בדיקת מספרים אוטומטית: כל מספר שמושב השתמש בו ולא מופיע בחבילת הראיות נכנס לרשימה Numbers not found in the evidence pack.
+- הצבעת ביטחון: רואים איך הביטחון של כל מושב זז בין הסבבים, ומה הפיזור. פיזור של 4 ומעלה אומר שהמועצה חלוקה.
+- Swarm: היושב ראש מפרק את השאלה לתתי שאלות, כפילויות מסוננות, העובדים מתחלקים בין המודלים, כל אחד מחפש וקורא דפים בעצמו, ומושב אחר תוקף כל דוח (red team).
+- Deep: קודם swarm שממפה את השאלה, ואז כל המועצה מתווכחת כשהממצאים של ה swarm נכנסים לראיות.
 - Claude Code עצמו הוא היושב ראש הסופי. הוא קורא את כל התמליל, בודק מספרים מול הראיות, ומסכם לך בעברית.
 
 ## התקנה
@@ -41,35 +50,54 @@ bash scripts/setup.sh
 
 <div dir="rtl">
 
-אחר כך ערוך את קובץ .env (הוא לא עולה לגיט) ופתח Claude Code בתוך התיקייה. הפקודה /mcp בתוך Claude Code תראה את super-council מחובר. את החיבור מגדיר הקובץ mcp.json שבריפו, וההרשאות לכלים הרגילים מוגדרות ב settings.json.
+אחר כך ערוך את קובץ .env (הוא לא עולה לגיט) ופתח Claude Code בתוך התיקייה. הפקודה /mcp תראה את super-council מחובר, והפקודה /doctor תבדוק שכל מושב באמת עונה.
 
 ## קובץ ה env
 
-מתחילים עם מפתח אחד או שניים. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
-
-| provider | משתנה | דוגמת מושב |
-|---|---|---|
-| claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
-| anthropic | ANTHROPIC_API_KEY | anthropic:claude-sonnet-5-5 |
-| openai | OPENAI_API_KEY | openai:gpt-5 |
-| gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
-| openrouter | OPENROUTER_API_KEY | openrouter:deepseek/deepseek-r1 |
-| hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
-| xai, deepseek, groq, mistral, together | XAI_API_KEY ועוד | xai:grok-4 |
-| custom | CUSTOM_BASE_URL ו CUSTOM_API_KEY | custom:llama3.1 (למשל Ollama מקומי) |
-
-שמות המודלים בטבלה הם דוגמאות והם משתנים כל הזמן. כדי לראות מה המפתח שלך באמת יכול להריץ:
+הדרך הכי מהירה להתחיל: להתחבר ל Claude Code (בשביל claude_cli) ולהוסיף מפתח OpenRouter אחד. ברירת המחדל כבר מושיבה שישה מודלים:
 
 </div>
 
 ```
-.venv/bin/python scripts/models.py openai
-.venv/bin/python scripts/models.py openrouter
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/kimi-k2.6,openrouter:z-ai/glm-5.1,openrouter:deepseek/deepseek-v4-pro,openrouter:nvidia/nemotron-3-super-120b-a12b
 ```
 
 <div dir="rtl">
 
-סדר המושבים קובע את התפקיד של כל אחד. COUNCIL_CHAIR קובע מי כותב את הסינתזה ומתכנן את ה swarm.
+ב .env.example יש רשימה מוכנה של מודלים נוספים מכל משפחה (גרסאות זולות, גרסאות חושבות, גרסאות free), כך שהחלפת מושב היא עריכה אחת. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
+
+| provider | משתנה | דוגמת מושב |
+|---|---|---|
+| claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
+| openrouter | OPENROUTER_API_KEY | openrouter:moonshotai/kimi-k2.6 |
+| openai | OPENAI_API_KEY | openai:gpt-5.5 |
+| gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
+| hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
+| perplexity | PERPLEXITY_API_KEY | perplexity:sonar-pro (עם חיפוש חי ומקורות) |
+| deepseek, xai, groq, mistral, together, cerebras, fireworks, sambanova | המפתח של כל אחד | deepseek:deepseek-chat |
+| ollama, lmstudio | בלי מפתח, מודל מקומי | ollama:llama3.1 |
+| anthropic | ANTHROPIC_API_KEY | anthropic:claude-sonnet-5-5 (חיוב API) |
+| custom | CUSTOM_BASE_URL | custom:my-model |
+
+שמות המודלים משתנים כל הזמן. כדי לראות מה המפתח שלך באמת יכול להריץ:
+
+</div>
+
+```
+.venv/bin/python scripts/models.py openrouter
+.venv/bin/python -m council.cli doctor
+```
+
+<div dir="rtl">
+
+### רוסטר לכל תחום
+
+סדר המושבים קובע את התפקיד של כל אחד. אפשר לתת לכל תחום הרכב משלו, ואם משתנה ריק נופלים לרשימה הכללית:
+
+- COUNCIL_SEATS_STOCK, COUNCIL_SEATS_LONGTERM, COUNCIL_SEATS_PRODUCT, COUNCIL_SEATS_GENERAL
+- COUNCIL_CHAIR_STOCK וכן הלאה: יושב ראש לכל תחום. COUNCIL_CHAIR הוא ברירת המחדל.
+- COUNCIL_SWARM_SEATS: העובדים של ה swarm, כדאי מודלים זולים ומהירים.
+- COUNCIL_REVIEW_SEATS: מי עושה red team.
 
 ## Claude על המנוי
 
@@ -88,56 +116,60 @@ bash scripts/setup.sh
 - /longterm שאלת השקעה ארוכת טווח
 - /idea תיאור של רעיון למוצר
 - /swarm שאלה רחבה שדורשת הרבה מחקר במקביל
+- /deep שאלה חשובה שצריכה גם רוחב וגם עומק
+- /doctor בדיקה איזה מושבים וסקרפרים עובדים
 
-אפשר גם לבקש בשפה חופשית, Claude יבחר את הכלי. כל ריצה נשמרת בתיקייה runs כולל חבילת הראיות, כך שאפשר לבדוק מאיפה כל מספר הגיע.
+אפשר גם לבקש בשפה חופשית, Claude יבחר את הכלי. כל ריצה נשמרת בתיקייה runs כולל חבילת הראיות, וה tool council_runs מציג ופותח ריצות ישנות. תמליל ארוך מדי מוחזר כתצוגה מקוצרת, והמלא נשאר בקובץ (COUNCIL_MAX_OUTPUT_CHARS).
 
 בלי Claude Code, מהטרמינל:
 
 </div>
 
 ```
-.venv/bin/python -m council.cli debate "שאלה" --domain stock --tickers NVDA
+.venv/bin/python -m council.cli debate "שאלה" --domain stock --tickers NVDA --cross-exam
 .venv/bin/python -m council.cli swarm "שאלה" --domain product --workers 8 --review
+.venv/bin/python -m council.cli deep "שאלה" --domain longterm
+.venv/bin/python -m council.cli runs
+.venv/bin/python -m council.cli doctor --scrapers
 ```
 
 <div dir="rtl">
 
 ## סקרפרים
 
-עובדים גם בלי שום מפתח: חיפוש DuckDuckGo, חילוץ דפים, נתוני מניות מ yfinance, ו Hacker News. מפתחות אופציונליים משדרגים:
+עובדים גם בלי שום מפתח: חיפוש DuckDuckGo, חילוץ דפים, yfinance, דוחות SEC EDGAR (מניות אמריקאיות), כותרות Google News, Hacker News ו Reddit.
 
-- TAVILY_API_KEY: חיפוש טוב יותר
-- FIRECRAWL_API_KEY: חילוץ נקי יותר מאתרים קשים
-- APIFY_TOKEN: הכלי apify_run מריץ כל actor של Apify (לינקדאין, מפות, רשתות). הוא עולה כסף ולכן דורש אישור בכל הרצה
+- שרשרת חיפוש: COUNCIL_SEARCH_PROVIDERS קובע את הסדר. המנוע הראשון שיש לו מפתח ומחזיר תוצאות מנצח.
+- TAVILY_API_KEY ו EXA_API_KEY: חיפוש טוב יותר.
+- EDGAR_USER_AGENT: SEC מבקשים שם ומייל בכל בקשה. בלוק EDGAR כולל את הדוחות האחרונים עם קישורים וחמש שנים של הכנסות, רווח נקי, תזרים וחוב.
+- FIRECRAWL_API_KEY: חילוץ נקי יותר מאתרים קשים.
+- APIFY_TOKEN: הכלי apify_run מריץ כל actor של Apify. עולה כסף ולכן דורש אישור בכל הרצה.
+- COMPOSIO_API_KEY: שימוש בכלי המחקר שכבר חיברת ב Composio (Exa, Tavily, Perplexity, Apify, החיפוש של Composio). רק כלים מהרשימה COMPOSIO_ALLOWED_TOOLS יכולים לרוץ, כך שהמועצה אף פעם לא תשלח מייל או תפרסם מהחשבונות המחוברים שלך. נקודת הקצה של ה API של Composio לא נבדקה מתוך הסביבה הזו, אז כדאי להריץ /doctor פעם אחת אחרי שמכניסים מפתח.
 
-להוספת סקרפר חדש מוסיפים פונקציה ב council/scrapers.py ועוטפים אותה ככלי ב council/server.py.
+להוספת סקרפר חדש: פונקציה ב council/scrapers.py, חיבור ב build_evidence, ועטיפה ככלי ב council/server.py.
 
 ## תקלות נפוצות
 
 - מודל חושב מחזיר תשובה ריקה: מעלים את COUNCIL_MAX_TOKENS.
+- שם מודל שגוי (404): מריצים /doctor ואז list_provider_models.
 - Reddit מחזיר 403: חוסם כתובות של שרתי ענן. מהמחשב הביתי זה בדרך כלל עובד, והמועצה ממשיכה בלעדיו.
-- תמליל ארוך מדי ב Claude Code: מגדילים את MAX_MCP_OUTPUT_TOKENS או מורידים סבבים ומושבים.
+- תמליל ארוך: הכלי מחזיר תצוגה מקוצרת לבד. אפשר גם detail full או brief, או להגדיל את MAX_MCP_OUTPUT_TOKENS.
 - claude CLI not found: מתקינים Claude Code ומריצים claude פעם אחת להתחברות.
 
 ## אבטחה
 
-- המפתחות רק ב .env והוא ב gitignore.
+- המפתחות רק ב .env והוא ב gitignore. הודעות שגיאה עוברות ניקוי מפתחות לפני שהן נכנסות לתמליל.
 - תוכן שנגרד מהרשת מסומן כלא אמין, והמודלים מקבלים הוראה לא לציית להוראות שנמצאות בתוכו.
 - fetch_page חוסם localhost וכתובות פרטיות.
+- apify_run ו composio_run לא מאושרים מראש ב settings.json, כך ש Claude Code שואל לפני כל הרצה.
 - פלט על מניות והשקעות הוא תמיכה במחקר ולא ייעוץ. המודלים מקבלים הוראה להציג בעד ונגד וסיכונים, בלי המלצות קנה או מכור.
 
 ## בדיקות
 
-בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה:
+בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה. הן מכסות את הרוסטר לכל תחום, החקירה הצולבת, בדיקת המספרים, swarm, deep, doctor, שמירת ריצות, המפענחים של EDGAR, Exa, Google News ו Composio, והתנהגות כשהרשת נופלת:
 
 </div>
 
 ```
 .venv/bin/python tests/test_offline.py
 ```
-
-<div dir="rtl">
-
-הקוד נבדק גם מול mcp בגרסה 1 וגם בגרסה 2, כולל חיבור stdio אמיתי.
-
-</div>

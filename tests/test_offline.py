@@ -3,20 +3,90 @@ Run: .venv/bin/python tests/test_offline.py"""
 import asyncio
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ["COUNCIL_SEATS"] = "mock:alpha,mock:beta,mock:gamma,mock:fail"
-os.environ["COUNCIL_CHAIR"] = "mock:alpha"
 
-from council import engine, scrapers  # noqa: E402
-from council.config import parse_seats  # noqa: E402
+# Pin every roster variable so a real .env can never send these tests to the network.
+os.environ.update({
+    "COUNCIL_SEATS": "mock:alpha,mock:beta,mock:gamma,mock:fail",
+    "COUNCIL_CHAIR": "mock:alpha",
+    "COUNCIL_SEATS_GENERAL": "", "COUNCIL_SEATS_LONGTERM": "", "COUNCIL_SEATS_PRODUCT": "",
+    "COUNCIL_SEATS_STOCK": "mock:bull,mock:bear",
+    "COUNCIL_CHAIR_GENERAL": "", "COUNCIL_CHAIR_STOCK": "", "COUNCIL_CHAIR_LONGTERM": "", "COUNCIL_CHAIR_PRODUCT": "",
+    "COUNCIL_SWARM_SEATS": "mock:w1,mock:w2",
+    "COUNCIL_REVIEW_SEATS": "mock:critic",
+    "COUNCIL_CROSS_EXAM": "", "COUNCIL_MAX_OUTPUT_CHARS": "60000",
+    "COUNCIL_SEARCH_PROVIDERS": "ddg",
+    "TAVILY_API_KEY": "", "EXA_API_KEY": "", "COMPOSIO_API_KEY": "", "PERPLEXITY_API_KEY": "",
+    "OLLAMA_BASE_URL": "",
+})
 
+from council import config, edgar, engine, runs, scrapers  # noqa: E402
+from council.config import DEFAULT_SEATS, parse_seats, resolve_roster  # noqa: E402
+from council.providers import compat_info, credential_problem, redact  # noqa: E402
+
+config.RUNS_DIR = Path(tempfile.mkdtemp(prefix="council-runs-"))
+
+
+# ------------------------------------------------------------------ config and providers
 
 def test_parse_seats():
     s = parse_seats("openrouter:deepseek/deepseek-r1:free, openai:gpt-5\nhf:Qwen/Qwen3")
     assert [x.provider for x in s] == ["openrouter", "openai", "hf"]
     assert s[0].model == "deepseek/deepseek-r1:free"
+
+
+def test_default_openrouter_pack():
+    s = parse_seats(DEFAULT_SEATS)
+    assert s[0].id == "claude_cli:sonnet"
+    ors = [x for x in s if x.provider == "openrouter"]
+    assert len(ors) == 5
+    families = {x.model.split("/")[0] for x in ors}
+    assert families == {"openai", "moonshotai", "z-ai", "deepseek", "nvidia"}, families
+
+
+def test_resolve_roster():
+    st = resolve_roster("stock")
+    assert [x.id for x in st.seats] == ["mock:bull", "mock:bear"]
+    assert st.sources["seats"] == "COUNCIL_SEATS_STOCK"
+    pr = resolve_roster("product")
+    assert pr.sources["seats"] == "COUNCIL_SEATS" and len(pr.seats) == 4
+    assert [x.id for x in pr.swarm_seats] == ["mock:w1", "mock:w2"]
+    assert [x.id for x in pr.review_seats] == ["mock:critic"]
+    assert pr.chair and pr.chair.id == "mock:alpha"
+    os.environ["COUNCIL_SWARM_SEATS"] = ""
+    try:
+        assert resolve_roster("general").swarm_seats == resolve_roster("general").seats
+    finally:
+        os.environ["COUNCIL_SWARM_SEATS"] = "mock:w1,mock:w2"
+
+
+def test_domain_keys_match_roles():
+    from council.roles import DOMAINS
+
+    assert set(config.DOMAIN_KEYS) == set(DOMAINS)
+
+
+def test_credential_problem_new_providers():
+    assert credential_problem("ollama") is None
+    assert credential_problem("perplexity") == "PERPLEXITY_API_KEY missing"
+    assert credential_problem("nope") == "unknown provider nope"
+    os.environ["OLLAMA_BASE_URL"] = "http://10.0.0.5:11434/v1"
+    try:
+        assert compat_info("ollama")[0] == "http://10.0.0.5:11434/v1"
+    finally:
+        os.environ["OLLAMA_BASE_URL"] = ""
+
+
+def test_redact():
+    os.environ["OPENAI_API_KEY"] = "sk-test1234567890abcdef"
+    try:
+        out = redact("failed with key sk-test1234567890abcdef and Bearer abcdefghijklmnop")
+        assert "sk-test" not in out and "abcdefghijklmnop" not in out
+    finally:
+        os.environ.pop("OPENAI_API_KEY")
 
 
 def test_url_guard():
@@ -37,17 +107,209 @@ def test_domain_alias():
     assert engine.domain_key("unknown") == "general"
 
 
+# ------------------------------------------------------------------ scraper parsers
+
+RSS = """<?xml version="1.0"?><rss><channel>
+<item><title>Nvidia beats estimates</title><link>https://news.google.com/a</link>
+<pubDate>Mon, 01 Sep 2026 10:00:00 GMT</pubDate><source url="https://r.com">Reuters</source></item>
+<item><title>Chip stocks slide</title><link>https://news.google.com/b</link>
+<pubDate>Tue, 02 Sep 2026 10:00:00 GMT</pubDate><source url="https://b.com">Bloomberg</source></item>
+</channel></rss>"""
+
+
+def test_parse_rss():
+    rows = scrapers._parse_rss(RSS, 5)
+    assert len(rows) == 2 and rows[0]["title"] == "Nvidia beats estimates"
+    assert "Reuters" in rows[0]["snippet"]
+    assert len(scrapers._parse_rss(RSS, 1)) == 1
+
+
+def test_exa_rows():
+    rows = scrapers._exa_rows({"results": [
+        {"title": "T", "url": "https://x.com", "publishedDate": "2026-09-01T00:00:00Z", "highlights": ["a", "b"]},
+        {"url": "https://y.com", "text": "body text"},
+    ]})
+    assert rows[0]["snippet"].startswith("2026-09-01") and "a ... b" in rows[0]["snippet"]
+    assert rows[1]["snippet"] == "body text"
+
+
+def test_edgar_parsers():
+    sub = {"name": "Acme", "filings": {"recent": {
+        "form": ["4", "10-K", "8-K", "10-Q"],
+        "filingDate": ["2026-09-01", "2026-02-01", "2026-01-15", "2025-11-01"],
+        "accessionNumber": ["0000-1", "0000320193-26-000010", "0000-3", "0000-4"],
+        "primaryDocument": ["f4.xml", "a10k.htm", "e8k.htm", "q.htm"],
+        "reportDate": ["", "2025-12-31", "", "2025-09-30"],
+    }}}
+    rows = edgar._recent_filings(sub, 320193)
+    assert [r["form"] for r in rows] == ["10-K", "8-K", "10-Q"]
+    assert rows[0]["url"] == "https://www.sec.gov/Archives/edgar/data/320193/000032019326000010/a10k.htm"
+    facts = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            {"form": "10-K", "fp": "FY", "fy": 2025, "end": "2024-12-31", "val": 90},
+            {"form": "10-K", "fp": "FY", "fy": 2025, "end": "2025-12-31", "val": 100},
+            {"form": "10-Q", "fp": "Q1", "fy": 2025, "end": "2025-03-31", "val": 20},
+            {"form": "10-K", "fp": "FY", "fy": 2024, "end": "2024-12-31", "val": 90},
+        ]}},
+        "NetIncomeLoss": {"units": {"USD": [{"form": "10-K", "fp": "FY", "fy": 2025, "end": "2025-12-31", "val": 10}]}},
+    }}}
+    out = edgar.facts_rows(facts)
+    assert ("Revenue", 2025, 100.0) in out and ("Revenue", 2024, 90.0) in out
+    assert ("Net income", 2025, 10.0) in out
+    assert edgar._tickers_map({"0": {"ticker": "aapl", "cik_str": 320193}}) == {"AAPL": 320193}
+
+
+def test_composio_rows():
+    exa = {"data": {"results": [{"title": "E", "url": "https://e.com", "highlights": ["h1"]}]}}
+    tav = {"results": [{"title": "T", "url": "https://t.com", "content": "c"}]}
+    comp = {"results": {"citations": [{"title": "C", "link": "https://c.com", "snippet": "s"}]}}
+    assert scrapers._composio_rows(exa)[0]["snippet"] == "h1"
+    assert scrapers._composio_rows(tav)[0]["snippet"] == "c"
+    assert scrapers._composio_rows(comp)[0]["url"] == "https://c.com"
+
+
+async def test_composio_allowlist():
+    os.environ["COMPOSIO_API_KEY"] = "x" * 12
+    try:
+        await scrapers.composio_execute("GMAIL_SEND_EMAIL", {"to": "a@b.c"})
+        raise AssertionError("allowlist should refuse")
+    except scrapers.ScrapeError as e:
+        assert "COMPOSIO_ALLOWED_TOOLS" in str(e)
+    finally:
+        os.environ["COMPOSIO_API_KEY"] = ""
+
+
+async def test_scrapers_fail_soft_offline():
+    import httpx
+
+    class Dead:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **k):
+            raise httpx.ConnectError("offline")
+
+        post = get
+
+    async def no_stock(t):
+        raise scrapers.ScrapeError("offline")
+
+    saved = (scrapers.httpx.AsyncClient, edgar.httpx.AsyncClient, scrapers.stock_snapshot)
+    scrapers.httpx.AsyncClient = Dead
+    edgar.httpx.AsyncClient = Dead
+    scrapers.stock_snapshot = no_stock
+    os.environ.update({"EXA_API_KEY": "x" * 12, "COMPOSIO_API_KEY": "x" * 12, "COUNCIL_SEARCH_PROVIDERS": "exa,composio"})
+    try:
+        pack = await scrapers.build_evidence("stock", "is it cheap", ["AAPL"])
+        assert "SCRAPER NOTES" in pack and "EDGAR" in pack and "search" in pack
+    finally:
+        scrapers.httpx.AsyncClient, edgar.httpx.AsyncClient, scrapers.stock_snapshot = saved
+        os.environ.update({"EXA_API_KEY": "", "COMPOSIO_API_KEY": "", "COUNCIL_SEARCH_PROVIDERS": "ddg"})
+
+
+# ------------------------------------------------------------------ engine
+
+def test_confidence():
+    assert engine._confidence("blah\nCONFIDENCE: 7/10") == 7
+    assert engine._confidence("CONFIDENCE: 3/10 then CONFIDENCE: 12 / 10") == 10
+    assert engine._confidence("nothing here") is None
+
+
+def test_unverified_numbers():
+    t = engine.Turn(config.Seat("mock", "beta"), "Analyst", 2, "revenue grew 23% to $4.2B in 2024", True, 1.0)
+    out = engine._unverified_numbers([t], "Revenue was 4.2B last year")
+    assert any(x.startswith("23%") for x in out), out
+    assert not any("4.2" in x for x in out) and not any("2024" in x for x in out)
+
+
+def test_dedupe():
+    items = ["second sub question about risks", "second sub question about the risks", "first one on the topic"]
+    assert engine._dedupe(items) == ["second sub question about risks", "first one on the topic"]
+
+
 async def test_debate():
     out = await engine.debate("Is this idea any good?", "product", rounds=2)
     assert "## Round 2" in out and "Chair synthesis" in out
     assert "mock failure" in out  # the failing seat is reported, not fatal
     assert "mock/alpha" in out
+    assert "## Confidence votes" in out and "->" in out
+
+
+async def test_stock_roster_used():
+    out = await engine.debate("Is ACME cheap?", "stock", rounds=1)
+    assert "mock/bull" in out and "mock/gamma" not in out
+    assert "COUNCIL_SEATS_STOCK" in out
+
+
+async def test_cross_exam():
+    out = await engine.debate("Is this idea any good?", "product", rounds=2, cross_exam=True)
+    assert "## Cross examination" in out
+    assert "asks mock/beta" in out and "replies to mock/alpha" in out
+    assert "QUESTION TO" not in out.split("## Cross examination")[1].split("## Round 2")[0]
+
+
+async def test_debate_evidence_claim_check():
+    out = await engine.debate("Growth?", "general", rounds=1, evidence="[S1] revenue 4.2B")
+    assert "Evidence pack" in out
 
 
 async def test_swarm():
     out = await engine.swarm("Long term outlook?", "longterm", workers=4, research=False, review=True)
     assert "## Worker reports" in out and "## Review notes" in out and "Chair synthesis" in out
+    assert "By mock/w1" in out and "mock/critic" in out
+    assert "the risks" not in out.split("## Worker reports")[1].split("## Review notes")[0]  # deduped
 
+
+async def test_swarm_planner_fallback():
+    os.environ["COUNCIL_CHAIR"] = "mock:fail"
+    try:
+        out = await engine.swarm("Anything?", "general", workers=3, research=False)
+        assert "## Worker reports" in out
+    finally:
+        os.environ["COUNCIL_CHAIR"] = "mock:alpha"
+
+
+async def test_deep():
+    out = await engine.deep("Big question?", "general", workers=3, rounds=2, research=False, cross_exam=True)
+    assert "## Swarm phase" in out and "## Debate phase" in out and "## Round 1" in out
+    assert "Chair synthesis" in out and "## Cross examination" in out
+
+
+async def test_output_budget():
+    os.environ["COUNCIL_MAX_OUTPUT_CHARS"] = "500"
+    try:
+        out = await engine.debate("Short?", "general", rounds=2)
+        assert "Full transcript saved" in out and "(short)" in out
+    finally:
+        os.environ["COUNCIL_MAX_OUTPUT_CHARS"] = "60000"
+
+
+async def test_doctor():
+    out = await engine.doctor("general")
+    assert "- ok mock:alpha" in out and "- FAIL mock:fail" in out
+
+
+async def test_runs_tool():
+    await engine.debate("Run file test question?", "general", rounds=1)
+    rows = runs.list_runs(50)
+    assert any(r.get("mode") == "debate" and "Run file test" in r.get("question", "") for r in rows)
+    name = next(r["name"] for r in rows if "Run file test" in r.get("question", ""))
+    assert "mock answer" in runs.read_run(name, "Chair synthesis")
+    for bad in ("../../etc/passwd", "../x.md"):
+        try:
+            runs.read_run(bad)
+            raise AssertionError("traversal should fail")
+        except (ValueError, FileNotFoundError):
+            pass
+
+
+# ------------------------------------------------------------------ server
 
 async def test_server_tools():
     from council import server
@@ -55,9 +317,18 @@ async def test_server_tools():
     names = {t.name for t in await server.mcp.list_tools()}
     expected = {"council_status", "council_debate", "council_swarm", "council_research",
                 "web_search", "fetch_page", "stock_snapshot", "community_search",
-                "apify_run", "list_provider_models"}
+                "apify_run", "list_provider_models", "council_doctor", "council_deep",
+                "council_runs", "sec_filings", "google_news", "composio_run"}
     assert expected <= names, expected - names
     await server.mcp.call_tool("council_status", {})
+
+
+async def test_status_shows_domains():
+    from council import server
+
+    out = await server.council_status()
+    assert "Roster for stock" in out and "COUNCIL_SEATS_STOCK" in out
+    assert "mock:critic" in out and "search chain" in out
 
 
 def test_nested_guard():
@@ -74,8 +345,16 @@ def test_nested_guard():
 
 
 if __name__ == "__main__":
+    failed = 0
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
-            asyncio.run(fn()) if asyncio.iscoroutinefunction(fn) else fn()
-            print("ok", name)
+            try:
+                asyncio.run(fn()) if asyncio.iscoroutinefunction(fn) else fn()
+                print("ok", name)
+            except Exception as e:
+                failed += 1
+                print("FAIL", name, type(e).__name__, e)
+    if failed:
+        print(f"{failed} failed")
+        sys.exit(1)
     print("all passed")
