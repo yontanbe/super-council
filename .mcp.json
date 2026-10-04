@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "super-council": {
+      "command": "bash",
+      "args": ["./run_server.sh"]
+    }
+  }
+}

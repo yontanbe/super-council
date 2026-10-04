@@ -1,0 +1,256 @@
+"""Provider adapters.
+
+Most providers speak the OpenAI chat completions dialect, so one small httpx
+client covers OpenAI, OpenRouter, Gemini, Hugging Face, xAI, DeepSeek, Groq,
+Mistral, Together and any custom endpoint. Claude is reached through the local
+Claude Code CLI, so it runs on whatever subscription is logged in there.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shlex
+import shutil
+import tempfile
+
+import httpx
+
+from .config import Seat, env, env_float, env_int
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+# provider -> (base url, env var holding the key)
+OPENAI_COMPAT: dict[str, tuple[str, str]] = {
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    "hf": ("https://router.huggingface.co/v1", "HF_TOKEN"),
+    "xai": ("https://api.x.ai/v1", "XAI_API_KEY"),
+    "deepseek": ("https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    "together": ("https://api.together.xyz/v1", "TOGETHER_API_KEY"),
+}
+
+SPECIAL = ("claude_cli", "anthropic", "mock", "custom")
+
+
+def known_providers() -> list[str]:
+    return sorted(set(OPENAI_COMPAT) | set(SPECIAL))
+
+
+def compat_info(provider: str) -> tuple[str, str] | None:
+    if provider == "custom":
+        return env("CUSTOM_BASE_URL"), "CUSTOM_API_KEY"
+    return OPENAI_COMPAT.get(provider)
+
+
+def credential_problem(provider: str) -> str | None:
+    """None when the provider is usable, otherwise a short human reason."""
+    if provider == "mock":
+        return None
+    if provider == "claude_cli":
+        if shutil.which(env("CLAUDE_BIN", "claude")):
+            return None
+        return "claude CLI not found (install Claude Code and run claude login)"
+    if provider == "anthropic":
+        return None if env("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY missing"
+    info = compat_info(provider)
+    if info is None:
+        return f"unknown provider {provider}"
+    base, key_name = info
+    if not base:
+        return "CUSTOM_BASE_URL missing"
+    if not env(key_name):
+        return f"{key_name} missing"
+    return None
+
+
+def _flatten(content) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return str(content)
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
+async def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                r = await client.post(url, headers=headers, json=payload)
+        except httpx.HTTPError as e:
+            last = e
+            if attempt < 2:
+                await asyncio.sleep(2 * (attempt + 1))
+                continue
+            raise ProviderError(f"network error: {e!r}") from e
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            await asyncio.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code >= 400:
+            raise ProviderError(f"HTTP {r.status_code}: {r.text[:300]}")
+        return r.json()
+    raise ProviderError(f"request failed: {last!r}")
+
+
+async def _openai_compat(provider, model, system, prompt, max_tokens, temperature, timeout) -> str:
+    info = compat_info(provider)
+    if info is None:
+        raise ProviderError(f"unknown provider {provider}")
+    base, key_name = info
+    key = env(key_name)
+    if not base or not key:
+        raise ProviderError(f"{key_name} missing")
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    payload: dict = {"model": model, "messages": messages}
+    if provider == "openai":
+        # Newer OpenAI models reject max_tokens and non default temperature.
+        payload["max_completion_tokens"] = max_tokens
+    else:
+        payload["max_tokens"] = max_tokens
+        payload["temperature"] = temperature
+    headers = {"Authorization": f"Bearer {key}"}
+    if provider == "openrouter":
+        headers["X-Title"] = "Super Council"
+    data = await _post_json(base.rstrip("/") + "/chat/completions", headers, payload, timeout)
+    try:
+        content = data["choices"][0]["message"].get("content")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise ProviderError(f"unexpected response: {str(data)[:300]}")
+    return _clean(_flatten(content))
+
+
+async def _anthropic(model, system, prompt, max_tokens, timeout) -> str:
+    key = env("ANTHROPIC_API_KEY")
+    if not key:
+        raise ProviderError("ANTHROPIC_API_KEY missing")
+    payload: dict = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if system:
+        payload["system"] = system
+    data = await _post_json(
+        "https://api.anthropic.com/v1/messages",
+        {"x-api-key": key, "anthropic-version": "2023-06-01"},
+        payload,
+        timeout,
+    )
+    blocks = data.get("content") or []
+    return _clean("".join(b.get("text", "") for b in blocks if b.get("type") == "text"))
+
+
+_claude_sems: dict[int, asyncio.Semaphore] = {}
+
+
+def _claude_sem() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _claude_sems:
+        _claude_sems[loop_id] = asyncio.Semaphore(max(1, env_int("COUNCIL_CLAUDE_CONCURRENCY", 2)))
+    return _claude_sems[loop_id]
+
+
+async def _claude_cli(model: str, system: str, prompt: str, timeout: float) -> str:
+    """Run a headless Claude Code call. Uses the logged in subscription.
+
+    Safety choices: the child runs in an empty temp dir (so it cannot load this
+    project's MCP config), carries COUNCIL_NESTED=1 (council tools refuse to run
+    in it) and never sees ANTHROPIC_API_KEY (which would silently switch billing
+    from the subscription to the API).
+    """
+    exe = shutil.which(env("CLAUDE_BIN", "claude"))
+    if not exe:
+        raise ProviderError("claude CLI not found. Install Claude Code and run claude login")
+    cmd = [exe, "-p", "--model", model, "--output-format", "text"]
+    cmd += shlex.split(env("CLAUDE_CLI_EXTRA_ARGS"))
+    child_env = {
+        k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+    }
+    child_env["COUNCIL_NESTED"] = "1"
+    full = f"{system}\n\n{prompt}" if system else prompt
+    async with _claude_sem():
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=tmp,
+                env=child_env,
+            )
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(full.encode()), timeout)
+            except asyncio.TimeoutError:
+                proc.kill()
+                raise ProviderError("claude CLI timed out")
+    if proc.returncode != 0:
+        raise ProviderError(f"claude CLI exit {proc.returncode}: {err.decode()[:300]}")
+    return out.decode().strip()
+
+
+async def _mock(seat: Seat, system: str, prompt: str) -> str:
+    """Offline provider for tests. mock:fail always errors."""
+    if seat.model == "fail":
+        raise ProviderError("mock failure")
+    await asyncio.sleep(0.01)
+    if "JSON array" in prompt:
+        return '["first sub question about the topic", "second sub question about risks", "third sub question about evidence"]'
+    head = prompt.strip().splitlines()[0][:80] if prompt.strip() else ""
+    return f"[{seat.label}] mock answer. Prompt started with: {head}"
+
+
+async def complete(seat: Seat, system: str, prompt: str, *, max_tokens: int | None = None) -> str:
+    max_tokens = max_tokens or env_int("COUNCIL_MAX_TOKENS", 4000)
+    temperature = env_float("COUNCIL_TEMPERATURE", 0.6)
+    timeout = env_int("COUNCIL_TIMEOUT", 240)
+    p = seat.provider
+    if p == "mock":
+        return await _mock(seat, system, prompt)
+    if p == "claude_cli":
+        return await _claude_cli(seat.model, system, prompt, timeout)
+    if p == "anthropic":
+        return await _anthropic(seat.model, system, prompt, max_tokens, timeout)
+    return await _openai_compat(p, seat.model, system, prompt, max_tokens, temperature, timeout)
+
+
+async def list_models(provider: str) -> list[str]:
+    """Ask a provider which model ids the current key can use."""
+    provider = provider.lower()
+    if provider == "claude_cli":
+        return ["opus", "sonnet", "haiku"]
+    if provider == "mock":
+        return ["echo", "fail"]
+    problem = credential_problem(provider)
+    if problem:
+        raise ProviderError(problem)
+    async with httpx.AsyncClient(timeout=30) as client:
+        if provider == "anthropic":
+            r = await client.get(
+                "https://api.anthropic.com/v1/models?limit=100",
+                headers={"x-api-key": env("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01"},
+            )
+        else:
+            base, key_name = compat_info(provider)  # type: ignore[misc]
+            r = await client.get(
+                base.rstrip("/") + "/models", headers={"Authorization": f"Bearer {env(key_name)}"}
+            )
+    if r.status_code >= 400:
+        raise ProviderError(f"HTTP {r.status_code}: {r.text[:300]}")
+    rows = r.json().get("data") or r.json().get("models") or []
+    return sorted(str(x.get("id") or x.get("name")) for x in rows if isinstance(x, dict))

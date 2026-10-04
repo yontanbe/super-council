@@ -1,0 +1,16 @@
+{
+  "enabledMcpjsonServers": ["super-council"],
+  "permissions": {
+    "allow": [
+      "mcp__super-council__council_status",
+      "mcp__super-council__council_debate",
+      "mcp__super-council__council_swarm",
+      "mcp__super-council__council_research",
+      "mcp__super-council__web_search",
+      "mcp__super-council__fetch_page",
+      "mcp__super-council__stock_snapshot",
+      "mcp__super-council__community_search",
+      "mcp__super-council__list_provider_models"
+    ]
+  }
+}
