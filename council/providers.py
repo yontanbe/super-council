@@ -273,8 +273,10 @@ async def _mock(seat: Seat, system: str, prompt: str) -> str:
 
     It reacts to a few markers so every engine path can be tested offline."""
     if seat.model == "fail":
+        await asyncio.sleep(env_float("COUNCIL_MOCK_DELAY", 0.01) / 2)
         raise ProviderError("mock failure")
-    await asyncio.sleep(0.01)
+    delay = env_float("COUNCIL_MOCK_DELAY", 0.01)
+    await asyncio.sleep(delay * (0.5 + (sum(map(ord, seat.model + prompt[:40])) % 100) / 100))
     if "JSON array" in prompt:
         return (
             '["first sub question about the topic", "second sub question about risks", '
@@ -290,9 +292,37 @@ async def _mock(seat: Seat, system: str, prompt: str) -> str:
         return f"[{seat.label}] mock reply: the evidence is thin, I concede part of the point."
     head = prompt.strip().splitlines()[0][:80] if prompt.strip() else ""
     text = f"[{seat.label}] mock answer. Prompt started with: {head}"
+    if env("COUNCIL_MOCK_RICH") == "1":
+        text = _mock_rich(seat, system, prompt)
     if "CONFIDENCE:" in system:
         text += f"\nCONFIDENCE: {5 + sum(map(ord, seat.model)) % 5}/10"
     return text
+
+
+def _mock_rich(seat: Seat, system: str, prompt: str) -> str:
+    """Longer, realistic looking mock text for UI demos (COUNCIL_MOCK_RICH=1)."""
+    n = sum(map(ord, seat.model)) % 7
+    growth, margin = 12 + n * 3, 18 + n
+    if "chair of a multi-model research council" in system:
+        return (
+            "Where the council agrees\nDemand looks real but concentrated in a few large customers [S1]. "
+            f"Every seat accepts revenue growth near {growth}% as the base case.\n\n"
+            "Where it disagrees and why\nmock/bear and mock/gamma think margins peak this cycle; "
+            "mock/alpha expects operating leverage to carry them higher.\n\n"
+            "Dissent register\n- Margin durability: alpha versus bear. A two year gross margin series would settle it.\n\n"
+            f"Claim check\n- {growth}% growth: verified [S1]\n- {margin * 2}% share gain: UNVERIFIED\n\n"
+            "Confidence (low, medium or high) and why\nMedium. The evidence covers the last year only."
+        )
+    if "Reviewer" in system:
+        return "The report leans on one source [S1]. The share figure has no citation. Missing counter evidence on pricing."
+    return (
+        f"From my seat the core question turns on growth and durability. The evidence shows revenue growth "
+        f"of about {growth}% [S1] and an operating margin near {margin}% [S2].\n\n"
+        f"- Strongest point for: customers keep expanding usage.\n- Strongest point against: a {margin * 2}% "
+        "share figure that I could not verify (unverified).\n- What would change my mind: two quarters of "
+        "slowing net retention.\n\nGAPS: no segment data."
+        + (f"\nCONFIDENCE: {5 + n % 5}/10" if "CONFIDENCE:" in system else "")
+    )
 
 
 # ------------------------------------------------------------------ entry points

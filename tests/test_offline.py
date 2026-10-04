@@ -1,6 +1,7 @@
 """Offline smoke tests. No API keys and no network needed: uses the mock provider.
 Run: .venv/bin/python tests/test_offline.py"""
 import asyncio
+import logging
 import os
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from council.config import DEFAULT_SEATS, parse_seats, resolve_roster  # noqa: E
 from council.providers import compat_info, credential_problem, redact  # noqa: E402
 
 config.RUNS_DIR = Path(tempfile.mkdtemp(prefix="council-runs-"))
+logging.disable(logging.INFO)  # keep test output to ok lines
 
 
 # ------------------------------------------------------------------ config and providers
@@ -342,6 +344,121 @@ def test_nested_guard():
         pass
     finally:
         os.environ.pop("COUNCIL_NESTED")
+
+
+# ------------------------------------------------------------------ web ui
+
+def _client():
+    from starlette.testclient import TestClient
+    from council import web
+
+    return TestClient(web.app, base_url="http://127.0.0.1:8765")
+
+
+def test_web_guard():
+    with _client() as c:
+        assert c.get("/api/status").status_code == 200
+        assert c.post("/api/run", json={"mode": "doctor"}).status_code == 403  # no X-Council header
+        assert c.get("/api/status", headers={"Host": "evil.example"}).status_code == 403
+        assert c.get("/api/status", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert c.get("/").status_code == 200 and "app.js" in c.get("/").text
+
+
+def test_web_debate_job():
+    import time
+
+    with _client() as c:
+        st = c.get("/api/status").json()
+        assert set(st["rosters"]) == set(config.DOMAIN_KEYS)
+        assert st["rosters"]["stock"]["seats"][0]["seat"] == "mock:bull"
+        r = c.post("/api/run", headers={"X-Council": "1"},
+                   json={"mode": "debate", "question": "Web test?", "research": False, "rounds": 2, "cross_exam": True})
+        jid = r.json()["id"]
+        for _ in range(200):
+            snap = c.get(f"/api/run/{jid}").json()
+            if snap["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert snap["status"] == "done", snap["status"]
+        kinds = {e["type"] for e in snap["events_list"]}
+        assert {"roster", "phase", "turn", "evidence", "result"} <= kinds, kinds
+        res = snap["result"]
+        assert res["mode"] == "debate" and len(res["rounds"]) == 2 and res["cross"]
+        assert res["saved"] and c.get(f"/api/runs/{res['saved']}").json()["sections"]
+        body = c.get(f"/api/run/{jid}/events").text
+        assert "data: " in body and "event: end" in body
+
+
+def test_web_swarm_and_doctor_jobs():
+    import time
+
+    with _client() as c:
+        ids = [c.post("/api/run", headers={"X-Council": "1"}, json=j).json()["id"] for j in (
+            {"mode": "swarm", "question": "Swarm web?", "research": False, "workers": 3, "review": True},
+            {"mode": "doctor"},
+        )]
+        for jid in ids:
+            for _ in range(200):
+                snap = c.get(f"/api/run/{jid}").json()
+                if snap["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert snap["status"] == "done", snap
+        assert c.get(f"/api/run/{ids[0]}").json()["result"]["reports"]
+        assert any(r["status"] == "FAIL" for r in c.get(f"/api/run/{ids[1]}").json()["result"]["seats"])
+
+
+def test_web_settings_never_leak_secrets():
+    from council import web
+
+    tmp = Path(tempfile.mkdtemp()) / ".env"
+    tmp.write_text("# my comment\nCOUNCIL_CROSS_EXAM=0\nOPENAI_API_KEY=\n", encoding="utf-8")
+    old_path, web.ENV_PATH = web.ENV_PATH, tmp
+    try:
+        with _client() as c:
+            h = {"X-Council": "1"}
+            r = c.post("/api/settings", headers=h, json={"settings": {"COUNCIL_CROSS_EXAM": "1"},
+                                                         "secrets": {"OPENAI_API_KEY": "sk-webtest1234567890"}})
+            assert r.status_code == 200
+            text = tmp.read_text()
+            assert "# my comment" in text and "COUNCIL_CROSS_EXAM=1" in text and "sk-webtest1234567890" in text
+            got = c.get("/api/settings").text
+            assert "sk-webtest" not in got and '"OPENAI_API_KEY":true' in got.replace(" ", "")
+            assert c.post("/api/settings", headers=h, json={"settings": {"PATH": "/x"}}).status_code == 400
+    finally:
+        web.ENV_PATH = old_path
+        os.environ.pop("OPENAI_API_KEY", None)
+        os.environ["COUNCIL_CROSS_EXAM"] = ""
+
+
+# ------------------------------------------------------------------ claude code agents and commands
+
+async def test_agents_and_commands():
+    import re as _re
+
+    from council import server
+
+    root = Path(__file__).resolve().parent.parent / ".claude"
+    tools = {f"mcp__super-council__{t.name}" for t in await server.mcp.list_tools()}
+    builtin = {"Read", "Grep", "Glob", "Bash", "Edit", "Write", "WebSearch", "WebFetch"}
+    names = set()
+    for f in sorted((root / "agents").glob("*.md")):
+        text = f.read_text(encoding="utf-8")
+        assert text.startswith("---\n"), f.name
+        head = text.split("\n---", 2)[0]
+        meta = dict(line.split(":", 1) for line in head.splitlines()[1:] if ":" in line)
+        meta = {k.strip(): v.strip() for k, v in meta.items()}
+        assert meta["name"] == f.stem, f.name
+        assert len(meta["description"]) > 40, f.name
+        for tool in [x.strip() for x in meta["tools"].split(",")]:
+            assert tool in tools or tool in builtin, (f.name, tool)
+        assert "apify_run" not in meta["tools"] and "composio_run" not in meta["tools"], f.name
+        names.add(f.stem)
+    assert {"council-fact-checker", "council-red-team", "council-swarm-researcher"} <= names
+    for cmd in ("panel.md", "verify.md"):
+        body = (root / "commands" / cmd).read_text(encoding="utf-8")
+        for ref in set(_re.findall(r"council-[a-z-]+", body)):
+            assert ref in names, (cmd, ref)
 
 
 if __name__ == "__main__":

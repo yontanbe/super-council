@@ -18,6 +18,7 @@ super-council server
   |-- council_deep     קודם swarm ואז debate על הממצאים
   |-- council_doctor   בדיקה חיה של כל מושב
   |-- council_runs     קריאת ריצות שמורות
+  |-- ui (127.0.0.1)   ממשק ווב חי לכל המצבים
   |-- סקרפרים          חיפוש (Tavily, Exa, Composio, DuckDuckGo), דפים,
   |                    yfinance, SEC EDGAR, Google News, HN, Reddit, Apify
   v
@@ -99,6 +100,55 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 - COUNCIL_SWARM_SEATS: העובדים של ה swarm, כדאי מודלים זולים ומהירים.
 - COUNCIL_REVIEW_SEATS: מי עושה red team.
 
+## ממשק ווב
+
+לוח בקרה מקומי שמראה כל מצב של המועצה בזמן אמת: מי חושב עכשיו, כל תשובה ברגע שהיא מגיעה, החקירה הצולבת כשיחה בין המודלים, גרף ביטחון לאורך הסבבים, פסק הדין עם בדיקת המספרים, חבילת הראיות עם קישור מכל ציטוט [S3] למקור שלו, היסטוריית ריצות, עורך הרכב ומפתחות, ובדיקת בריאות חיה.
+
+</div>
+
+```
+bash scripts/ui.sh --open
+```
+
+<div dir="rtl">
+
+או מתוך Claude Code עם הפקודה /ui. הכתובת היא http://127.0.0.1:8765. השרת מאזין רק למחשב המקומי, דוחה בקשות מאתרים אחרים, ומפתחות נכתבים ל .env אבל לעולם לא נשלחים חזרה לדפדפן.
+
+| | |
+|---|---|
+| ![מועצה חדשה](docs/screenshots/composer.png) | ![דיון חי](docs/screenshots/live-debate.png) |
+| ![פסק דין](docs/screenshots/verdict.png) | ![חקירה צולבת](docs/screenshots/cross-examination.png) |
+| ![נחיל](docs/screenshots/swarm-board.png) | ![הרכב ומפתחות](docs/screenshots/roster.png) |
+
+בצילומים המושבים הם provider מדומה (mock), כדי שאפשר יהיה להריץ את הממשק בלי מפתחות. אפשר לראות את אותו דמו כך:
+
+</div>
+
+```
+COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_MOCK_DELAY=1 COUNCIL_MOCK_RICH=1 bash scripts/ui.sh
+```
+
+<div dir="rtl">
+
+## סוכנים ב Claude Code
+
+בתיקייה .claude/agents יש סוכנים (subagents) שכל אחד מפעיל את המועצה בדרך אחרת. Claude Code בוחר בהם לבד לפי השאלה, או שמבקשים במפורש, למשל: תריץ את council-stock-analyst על NVDA.
+
+| סוכן | מה הוא עושה |
+|---|---|
+| council-researcher | דיון עם חקירה צולבת על שאלה כללית |
+| council-stock-analyst | דיון על מניה, בודק מספרים מול yfinance ו SEC |
+| council-longterm-analyst | השקעה לטווח ארוך, שלושה סבבים, טווחי תשואה וסיכון |
+| council-idea-analyst | רעיון למוצר, ביקוש, מתחרים ותוכנית אימות לשבועיים |
+| council-swarm-researcher | נחיל עם red team לשאלות רחבות |
+| council-deep-researcher | נחיל ואז דיון |
+| council-fact-checker | בודק באופן עצמאי כל טענה מרכזית בריצה שמורה, מול הראיות ומקורות חדשים |
+| council-red-team | תוקף את פסק הדין מבחוץ ומחפש מה כל המושבים פספסו |
+| council-ops | בודק מושבים וסקרפרים ומציע את התיקון המדויק ל .env |
+
+- /panel מריץ במקביל את סוכן הדיון של התחום ואת סוכן הנחיל, ואחר כך במקביל את בודק העובדות ואת ה red team. בסוף Claude Code כותב פסק דין אחד מכל הארבעה.
+- /verify מריץ את בודק העובדות ואת ה red team על הריצה האחרונה.
+
 ## Claude על המנוי
 
 המושב claude_cli מריץ את ה claude CLI המקומי במצב headless, אז הוא עובד על המנוי של מי שמחובר ל Claude Code במחשב הזה. אין צורך במפתח API, וזה עובד אותו דבר אצל כל אדם אחר שמשכפל את הריפו ומתחבר עם המנוי שלו.
@@ -118,6 +168,9 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 - /swarm שאלה רחבה שדורשת הרבה מחקר במקביל
 - /deep שאלה חשובה שצריכה גם רוחב וגם עומק
 - /doctor בדיקה איזה מושבים וסקרפרים עובדים
+- /panel כמה סוכנים במקביל, בדיקת עובדות ו red team, ופסק דין אחד
+- /verify בדיקת עובדות ו red team על הריצה האחרונה
+- /ui הפעלת ממשק הווב
 
 אפשר גם לבקש בשפה חופשית, Claude יבחר את הכלי. כל ריצה נשמרת בתיקייה runs כולל חבילת הראיות, וה tool council_runs מציג ופותח ריצות ישנות. תמליל ארוך מדי מוחזר כתצוגה מקוצרת, והמלא נשאר בקובץ (COUNCIL_MAX_OUTPUT_CHARS).
 
@@ -131,6 +184,7 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 .venv/bin/python -m council.cli deep "שאלה" --domain longterm
 .venv/bin/python -m council.cli runs
 .venv/bin/python -m council.cli doctor --scrapers
+.venv/bin/python -m council.cli ui --open
 ```
 
 <div dir="rtl">
@@ -166,7 +220,7 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 
 ## בדיקות
 
-בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה. הן מכסות את הרוסטר לכל תחום, החקירה הצולבת, בדיקת המספרים, swarm, deep, doctor, שמירת ריצות, המפענחים של EDGAR, Exa, Google News ו Composio, והתנהגות כשהרשת נופלת:
+בדיקות אופליין, בלי מפתחות וגם בלי רשת, עם provider מדומה. הן מכסות את הרוסטר לכל תחום, החקירה הצולבת, בדיקת המספרים, swarm, deep, doctor, שמירת ריצות, המפענחים של EDGAR, Exa, Google News ו Composio, התנהגות כשהרשת נופלת, ה API של ממשק הווב כולל ההגנות שלו, ותקינות קבצי הסוכנים:
 
 </div>
 

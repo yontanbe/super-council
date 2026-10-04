@@ -12,7 +12,7 @@ Claude Code (the cockpit and the final chair, runs on your subscription)
  |  slash commands: /council /stock /longterm /idea /swarm /deep /doctor
  |  MCP over stdio (.mcp.json -> run_server.sh -> python -m council.server)
  v
-council/server.py  (16 tools)
+council/server.py  (16 tools)          council/web.py  (local UI, same engine)
  |
  |-- council_research, council_debate, council_deep
  |     |
@@ -66,6 +66,27 @@ council/runs.py   runs/<date>_<mode>_<domain>_<slug>.md with a header, the full
  v
 council_runs tool  list runs, read a whole run or one section
 ```
+
+## Web UI and agents
+
+```
+browser (ui/app.js, RTL, dark or light)
+   |  fetch JSON + EventSource (SSE), header X-Council on writes
+   v
+council/web.py (Starlette on 127.0.0.1)
+   |-- /api/status, /api/settings, /api/models     roster, keys set or not, model lists
+   |-- /api/run  -> Job (asyncio task)              debate, swarm, deep, research, doctor
+   |      engine emits events through log.event:
+   |      roster, phase, turn, plan, stage, swarm_done, doctor_seat, result
+   |-- /api/run/{id}/events                         SSE stream, replay from any index
+   '-- /api/runs, /api/runs/{name}                  saved runs from runs/
+```
+
+The same engine functions serve the MCP tools and the UI. The MCP logger ignores structured events; the UI logger turns them into a live view. Jobs live in memory while the UI server runs; finished runs are always on disk in runs/.
+
+Guards: the server refuses any Host or Origin that is not local, and every POST needs the X-Council header, which a foreign page cannot send without a CORS preflight the server never approves. Settings are an allowlist of plain variables. Secrets can be written but the API only ever returns whether each one is set. Seat answers and evidence are rendered by ui/md.js, which escapes all HTML first.
+
+Claude Code subagents (.claude/agents) sit one level above the MCP tools. Each drives a mode (debate per domain, swarm, deep), and two of them, council-fact-checker and council-red-team, check a finished run from outside the council. /panel runs a debate agent and a swarm agent in parallel, then both checkers in parallel, and Claude Code merges the four reports.
 
 ## Roster resolution
 

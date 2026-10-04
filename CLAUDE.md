@@ -15,7 +15,18 @@ This repo is a multi-model research council. It runs as an MCP server named supe
 - apify_run and composio_run: cost credits, so ask before using them. composio_run only runs allowlisted slugs.
 - list_provider_models: current model ids for a provider key.
 
-Slash commands: /council, /stock, /longterm, /idea, /swarm, /deep, /doctor.
+Slash commands: /council, /stock, /longterm, /idea, /swarm, /deep, /doctor, /panel, /verify, /ui.
+
+## Agents
+
+Subagents in .claude/agents each drive the council in one way: council-researcher (general debate), council-stock-analyst, council-longterm-analyst, council-idea-analyst, council-swarm-researcher, council-deep-researcher. Two agents check results independently of the council: council-fact-checker (verifies claims of a saved run against the evidence and fresh sources) and council-red-team (attacks the verdict from outside). council-ops checks seats and proposes .env fixes without ever reading keys.
+
+- Launch independent agents in one message so they run in parallel (see /panel).
+- When an agent reports back, you are still the final chair: merge, resolve conflicts, and say which claims were verified.
+
+## Web UI
+
+bash scripts/ui.sh (or /ui) starts a local page on http://127.0.0.1:8765 that streams every mode live: seats thinking, each turn, the cross examination as a conversation, confidence chart, verdict, evidence, run history, roster and keys editor, health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
 
 ## Rules
 
@@ -44,5 +55,8 @@ Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses th
 - council/scrapers.py: search chain, pages, stocks, news, communities, Apify, Composio, evidence packs
 - council/edgar.py: SEC EDGAR filings and annual figures
 - council/runs.py: saving, listing and reading runs
+- council/web.py: web UI server (JSON API, live events over SSE, .env editing with secrets write only)
+- ui/: the web page (index.html, app.js, md.js safe markdown renderer, styles.css), no build step
+- .claude/agents: council subagents; .claude/commands: slash commands
 - council/roles.py: role presets per domain
 - tests/test_offline.py: offline tests with the mock provider, run with .venv/bin/python tests/test_offline.py

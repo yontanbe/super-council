@@ -16,6 +16,14 @@ async def _run(a: argparse.Namespace) -> None:
     if a.cmd == "models":
         print("\n".join(await list_models(a.provider)))
         return
+    if a.cmd == "ui":
+        import sys
+
+        from . import web
+
+        sys.argv = ["council-ui", "--port", str(a.port)] + (["--open"] if a.open else [])
+        web.main()
+        return
     if a.cmd == "doctor":
         print(await engine.doctor(a.domain, a.scrapers))
         return
@@ -71,6 +79,9 @@ def main() -> None:
     d = sub.add_parser("doctor")
     d.add_argument("--domain", default="")
     d.add_argument("--scrapers", action="store_true")
+    u = sub.add_parser("ui")
+    u.add_argument("--port", type=int, default=8765)
+    u.add_argument("--open", action="store_true")
     r = sub.add_parser("runs")
     r.add_argument("name", nargs="?", default="")
     r.add_argument("--section", default="")

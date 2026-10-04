@@ -91,6 +91,31 @@ def pick_chair(active: list[Seat], r: Roster | None = None) -> Seat:
     return active[0]
 
 
+# ------------------------------------------------------------------ events
+
+def turn_dict(t: "Turn") -> dict:
+    return {
+        "seat": t.seat.id, "label": t.seat.label, "provider": t.seat.provider, "model": t.seat.model,
+        "role": t.role, "round": t.round, "phase": t.phase, "topic": t.topic, "text": t.text,
+        "ok": t.ok, "seconds": round(t.seconds, 1), "confidence": _confidence(t.text) if t.ok else None,
+    }
+
+
+async def _emit(log: Log, kind: str, **data) -> None:
+    """Structured events for the web UI. The MCP logger ignores them."""
+    fn = getattr(log, "event", None)
+    if not fn:
+        return
+    try:
+        await fn({"type": kind, **data})
+    except Exception:
+        pass
+
+
+def _seats_json(seats) -> list[dict]:
+    return [{"seat": s.id, "label": s.label, "provider": s.provider, "model": s.model} for s in seats]
+
+
 # ------------------------------------------------------------------ progress
 
 class _Progress:
@@ -229,7 +254,9 @@ async def _run(
         await prog.tick(seat.label, ok, dt)
     elif log:
         await log(f"round {rnd}: {seat.label} {'done' if ok else 'failed'} in {dt:.0f}s")
-    return Turn(seat, role, rnd, text.strip(), ok, dt, topic, phase)
+    turn = Turn(seat, role, rnd, text.strip(), ok, dt, topic, phase)
+    await _emit(log, "turn", turn=turn_dict(turn))
+    return turn
 
 
 async def _synthesize(
@@ -444,6 +471,10 @@ async def debate_run(
     active, skipped, r = roster(key)
     chair = pick_chair(active, r)
     words = env_int("COUNCIL_WORDS", 350)
+    await _emit(log, "roster", mode="debate", domain=key, seats=_seats_json(active), chair=chair.id,
+                skipped=[{"seat": s.id, "reason": why} for s, why in skipped],
+                roles={s.id: dom.roles[i % len(dom.roles)].name for i, s in enumerate(active)},
+                rounds=rounds, cross_exam=bool(cross_exam))
 
     all_rounds: list[list[Turn]] = []
     cross: list[Turn] = []
@@ -453,6 +484,7 @@ async def debate_run(
         prog = _Progress(log, f"round {rnd} of {rounds}", len(active))
         if log:
             await log(f"round {rnd} of {rounds} started with {len(active)} seats")
+        await _emit(log, "phase", name="round", round=rnd, total=rounds)
         jobs = []
         for i, seat in enumerate(active):
             role = dom.roles[i % len(dom.roles)]
@@ -466,6 +498,7 @@ async def debate_run(
         if rnd == 1 and cross_exam:
             if log:
                 await log("cross examination: every seat questions its neighbour")
+            await _emit(log, "phase", name="cross_exam")
             cross = await _cross_examine(prev, dom, question, evidence, words, log)
             cross_text = _cross_block(cross)
 
@@ -476,6 +509,7 @@ async def debate_run(
     if synthesize:
         if log:
             await log(f"chair {chair.label} is writing the verdict")
+        await _emit(log, "phase", name="chair", chair=chair.id)
         cap = env_int("COUNCIL_MAX_ANSWER_CHARS", 3500)
         blocks = [f"### {t.seat.label} ({t.role})\n{t.text[:cap]}" for t in prev if t.ok]
         extra = ""
@@ -613,6 +647,10 @@ async def swarm_run(
     pool = worker_roster(r, active)
     critics = review_roster(r, active)
     words = env_int("COUNCIL_WORDS_SWARM", 300)
+    await _emit(log, "roster", mode="swarm", domain=key, seats=_seats_json(pool), chair=chair.id,
+                skipped=[{"seat": s.id, "reason": why} for s, why in skipped],
+                reviewers=_seats_json(critics) if review else [], workers=workers)
+    await _emit(log, "phase", name="plan")
 
     plan_prompt = (
         f"Break this {dom.title.lower()} question into {workers} distinct, non overlapping sub questions "
@@ -625,6 +663,12 @@ async def swarm_run(
     if log:
         who = planner.label if planner else "nobody (all planners failed, using the question itself)"
         await log(f"planner {who} produced {len(subqs)} sub questions; dispatching across {len(pool)} workers")
+    await _emit(log, "plan", subqs=[
+        {"topic": q, "seat": pool[i % len(pool)].id, "label": pool[i % len(pool)].label,
+         "role": dom.roles[i % len(dom.roles)].name} for i, q in enumerate(subqs)
+    ], planner=planner.id if planner else None)
+    if research:
+        await _emit(log, "phase", name="research")
 
     sem = asyncio.Semaphore(env_int("COUNCIL_SCRAPE_CONCURRENCY", 4))
 
@@ -641,6 +685,7 @@ async def swarm_run(
     shared = evidence[: env_int("COUNCIL_SWARM_SHARED_CHARS", 6000)]
 
     prog = _Progress(log, "workers", len(subqs))
+    await _emit(log, "phase", name="workers")
     jobs = []
     for i, (q, ev) in enumerate(zip(subqs, evs)):
         seat = pool[i % len(pool)]
@@ -660,6 +705,7 @@ async def swarm_run(
         rjobs = []
         good = [rep for rep in reports if rep.ok]
         prog = _Progress(log, "red team reviews", len(good))
+        await _emit(log, "phase", name="review")
         for i, rep in enumerate(good):
             others = [s for s in critics if s != rep.seat]
             critic = others[i % len(others)] if others else rep.seat
@@ -680,6 +726,7 @@ async def swarm_run(
     if synthesize:
         if log:
             await log(f"chair {chair.label} is merging {sum(t.ok for t in reports)} reports")
+        await _emit(log, "phase", name="chair", chair=chair.id)
         cap = env_int("COUNCIL_MAX_ANSWER_CHARS", 3500) // 2
         blocks = [f"### Sub question: {t.topic}\nAnswered by {t.seat.label}\n{t.text[:cap]}" for t in reports if t.ok]
         extra = ""
@@ -731,7 +778,16 @@ async def swarm(
 
 # ------------------------------------------------------------------ deep
 
-async def deep(
+@dataclass
+class DeepResult:
+    md: str
+    brief: str
+    swarm: SwarmResult
+    debate: DebateResult
+    saved: Optional[Path]
+
+
+async def deep_run(
     question: str,
     domain: str = "general",
     workers: int = 6,
@@ -741,14 +797,15 @@ async def deep(
     review: bool = True,
     cross_exam: bool = True,
     log: Log = None,
-    detail: str = "auto",
-) -> str:
+) -> DeepResult:
     """Breadth then depth: a swarm maps the question, then the full council
     debates with the swarm findings added to the evidence pack."""
     key = domain_key(domain)
     if log:
         await log("deep mode, phase 1 of 2: swarm")
+    await _emit(log, "stage", name="swarm")
     sw = await swarm_run(question, key, workers, evidence, research, review, True, log, save=False)
+    await _emit(log, "swarm_done", synthesis=sw.synthesis, unverified=sw.unverified)
     cap = env_int("COUNCIL_DEEP_REPORT_CHARS", 800)
     findings = "\n\n".join(
         f"- {t.topic} ({t.seat.label}): {' '.join(t.text.split())[:cap]}" for t in sw.reports if t.ok
@@ -757,9 +814,12 @@ async def deep(
         "[S-SWARM] COUNCIL SWARM FINDINGS (model generated, a secondary source: check it against the "
         f"numbered sources)\nSwarm synthesis:\n{sw.synthesis}\n\nWorker findings:\n{findings}"
     )
-    evidence2 = "\n\n".join(x for x in (evidence, sw.evidence[: env_int("COUNCIL_MAX_EVIDENCE_CHARS", 24000)], swarm_block) if x)
+    evidence2 = "\n\n".join(
+        x for x in (evidence, sw.evidence[: env_int("COUNCIL_MAX_EVIDENCE_CHARS", 24000)], swarm_block) if x
+    )
     if log:
         await log("deep mode, phase 2 of 2: debate")
+    await _emit(log, "stage", name="debate")
     db = await debate_run(question, key, rounds, evidence2, True, log, cross_exam, save=False)
 
     swarm_part = "\n\n".join([
@@ -774,13 +834,29 @@ async def deep(
     saved = _save(md + "\n\n## Worker reports (full)\n\n" + "\n\n".join(
         f"### {t.topic}\nBy {t.seat.label}\n{t.text}" for t in sw.reports)
         + f"\n\n## Evidence pack\n{evidence2}", key, question, "deep", db.seats)
-    return _fit(md, brief, detail, saved)
+    return DeepResult(md, brief, sw, db, saved)
+
+
+async def deep(
+    question: str,
+    domain: str = "general",
+    workers: int = 6,
+    rounds: int = 2,
+    evidence: str = "",
+    research: bool = True,
+    review: bool = True,
+    cross_exam: bool = True,
+    log: Log = None,
+    detail: str = "auto",
+) -> str:
+    res = await deep_run(question, domain, workers, rounds, evidence, research, review, cross_exam, log)
+    return _fit(res.md, res.brief, detail, res.saved)
 
 
 # ------------------------------------------------------------------ doctor
 
-async def doctor(domain: str = "", check_scrapers: bool = False, log: Log = None) -> str:
-    """Ping every configured seat with a tiny real call and report what works."""
+async def doctor_data(domain: str = "", check_scrapers: bool = False, log: Log = None) -> dict:
+    """Ping every configured seat with a tiny real call. Structured result."""
     domains = [domain_key(domain)] if domain else list(DOMAIN_KEYS)
     seats: list[Seat] = []
     for d in domains:
@@ -791,23 +867,23 @@ async def doctor(domain: str = "", check_scrapers: bool = False, log: Log = None
     sem = asyncio.Semaphore(max(1, env_int("COUNCIL_DOCTOR_CONCURRENCY", 4)))
     t0 = time.monotonic()
 
-    async def check(s: Seat) -> tuple[str, Seat, float, str]:
+    async def check(s: Seat) -> dict:
         problem = credential_problem(s.provider)
         if problem:
-            return "SKIP", s, 0.0, problem
+            return {"status": "SKIP", "seat": s.id, "label": s.label, "provider": s.provider,
+                    "seconds": 0.0, "note": problem}
         async with sem:
             ok, dt, note = await ping(s)
         if log:
             await log(f"doctor: {s.label} {'ok' if ok else 'FAILED'} in {dt:.0f}s")
-        return ("ok" if ok else "FAIL"), s, dt, note
+        row = {"status": "ok" if ok else "FAIL", "seat": s.id, "label": s.label, "provider": s.provider,
+               "seconds": round(dt, 2), "note": note}
+        await _emit(log, "doctor_seat", row=row)
+        return row
 
-    results = await asyncio.gather(*[check(s) for s in seats])
     order = {"FAIL": 0, "SKIP": 1, "ok": 2}
-    lines = [f"Council doctor ({', '.join(domains)}): {len(seats)} seats checked in {time.monotonic() - t0:.0f}s"]
-    for status, s, dt, note in sorted(results, key=lambda x: order[x[0]]):
-        timing = f" {dt:.1f}s" if status != "SKIP" else ""
-        lines.append(f"- {status} {s.id}{timing}: {note}")
-    joined = " ".join(n for _, _, _, n in results)
+    rows = sorted(await asyncio.gather(*[check(s) for s in seats]), key=lambda x: order[x["status"]])
+    joined = " ".join(r["note"] for r in rows)
     hints = []
     if "401" in joined or "403" in joined:
         hints.append("401 or 403 means the key is wrong or lacks access to that model.")
@@ -817,28 +893,42 @@ async def doctor(domain: str = "", check_scrapers: bool = False, log: Log = None
         hints.append("402 means the account has no credit left.")
     if "empty reply" in joined:
         hints.append("Empty replies come from reasoning models; raise COUNCIL_MAX_TOKENS.")
-    if hints:
-        lines.append("Hints: " + " ".join(hints))
 
+    scr: list[dict] = []
     if check_scrapers:
-        lines.append("Scrapers:")
         for name, ready in scrapers.search_backends():
             if not ready:
-                lines.append(f"- SKIP search {name}: no key")
+                scr.append({"status": "SKIP", "name": f"search {name}", "note": "no key"})
                 continue
             fn = scrapers._SEARCHERS[name][0]
             try:
-                rows = await fn("super council doctor test", 2)
-                lines.append(f"- ok search {name}: {len(rows)} results")
+                found = await fn("super council doctor test", 2)
+                scr.append({"status": "ok", "name": f"search {name}", "note": f"{len(found)} results"})
             except Exception as e:
-                lines.append(f"- FAIL search {name}: {redact(str(e))[:160]}")
+                scr.append({"status": "FAIL", "name": f"search {name}", "note": redact(str(e))[:160]})
         for label, coro in (
             ("google news", scrapers.google_news("stock market", 2)),
             ("sec edgar", scrapers.edgar.lookup_cik("AAPL")),
         ):
             try:
                 res = await coro
-                lines.append(f"- ok {label}: {'reachable' if res else 'no data'}")
+                scr.append({"status": "ok", "name": label, "note": "reachable" if res else "no data"})
             except Exception as e:
-                lines.append(f"- FAIL {label}: {redact(str(e))[:160]}")
+                scr.append({"status": "FAIL", "name": label, "note": redact(str(e))[:160]})
+    return {"domains": domains, "seconds": round(time.monotonic() - t0, 1), "seats": rows,
+            "hints": hints, "scrapers": scr}
+
+
+async def doctor(domain: str = "", check_scrapers: bool = False, log: Log = None) -> str:
+    """Ping every configured seat with a tiny real call and report what works."""
+    d = await doctor_data(domain, check_scrapers, log)
+    lines = [f"Council doctor ({', '.join(d['domains'])}): {len(d['seats'])} seats checked in {d['seconds']:.0f}s"]
+    for r in d["seats"]:
+        timing = f" {r['seconds']:.1f}s" if r["status"] != "SKIP" else ""
+        lines.append(f"- {r['status']} {r['seat']}{timing}: {r['note']}")
+    if d["hints"]:
+        lines.append("Hints: " + " ".join(d["hints"]))
+    if check_scrapers:
+        lines.append("Scrapers:")
+        lines += [f"- {x['status']} {x['name']}: {x['note']}" for x in d["scrapers"]]
     return "\n".join(lines)
