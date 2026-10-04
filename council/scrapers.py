@@ -518,8 +518,10 @@ async def build_evidence(
     tickers: list[str] | None = None,
     urls: list[str] | None = None,
     research: bool = True,
+    news: bool | None = None,
 ) -> str:
-    """Assemble one numbered evidence pack the whole council reasons over."""
+    """Assemble one numbered evidence pack the whole council reasons over.
+    news forces Google News on or off for this pack (None: domain default)."""
     tickers = [t for t in (tickers or []) if t][:5]
     urls = [u for u in (urls or []) if u][:5]
     limit = env_int("COUNCIL_MAX_EVIDENCE_CHARS", 24000)
@@ -542,12 +544,12 @@ async def build_evidence(
             else:
                 blocks.append(_block(len(blocks) + 1, f"SEC EDGAR {t.upper()}", s))
 
-    news_on = env_bool("COUNCIL_NEWS", True)
+    news_on = env_bool("COUNCIL_NEWS", True) and news is not False
     news_jobs: list[tuple[str, str]] = []
     if news_on and research:
         if tickers and money:
             news_jobs += [(f"NEWS {t.upper()}", f"{t} stock") for t in tickers[:3]]
-        elif money or domain == "product" or env_bool("COUNCIL_NEWS_GENERAL", False):
+        elif news or money or domain == "product" or env_bool("COUNCIL_NEWS_GENERAL", False):
             news_jobs.append(("NEWS", question.strip().replace("\n", " ")[:120]))
     if news_jobs:
         news = await asyncio.gather(*[google_news(q, 6) for _, q in news_jobs], return_exceptions=True)

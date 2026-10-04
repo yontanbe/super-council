@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from . import engine, runs, scrapers
+from . import engine, runs, scrapers, templates
 from .providers import list_models
 
 
@@ -15,6 +15,23 @@ def _csv(raw: str) -> list[str]:
 async def _run(a: argparse.Namespace) -> None:
     if a.cmd == "models":
         print("\n".join(await list_models(a.provider)))
+        return
+    if a.cmd == "templates":
+        for t in templates.TEMPLATES.values():
+            print(f"{t.key:10} {t.title}. {t.tagline}")
+            print("           fields: " + ", ".join(f.key + ("*" if f.required else "") for f in t.fields))
+        return
+    if a.cmd == "template":
+        t = templates.get(a.key)
+        if not t:
+            raise SystemExit("unknown template, see: python -m council.cli templates")
+        inputs = dict(x.split("=", 1) for x in a.set if "=" in x)
+
+        async def tlog(m: str) -> None:
+            print(f"... {m}", flush=True)
+
+        research = None if a.research is None else a.research == "on"
+        print(await templates.run(t, inputs, a.mode, a.rounds, a.workers, research, True, True, tlog, "full"))
         return
     if a.cmd == "ui":
         import sys
@@ -79,6 +96,14 @@ def main() -> None:
     d = sub.add_parser("doctor")
     d.add_argument("--domain", default="")
     d.add_argument("--scrapers", action="store_true")
+    sub.add_parser("templates")
+    tp = sub.add_parser("template")
+    tp.add_argument("key")
+    tp.add_argument("--set", action="append", default=[], help="field=value, repeat for each field")
+    tp.add_argument("--mode", default="")
+    tp.add_argument("--rounds", type=int, default=0)
+    tp.add_argument("--workers", type=int, default=6)
+    tp.add_argument("--research", choices=("on", "off"), default=None)
     u = sub.add_parser("ui")
     u.add_argument("--port", type=int, default=8765)
     u.add_argument("--open", action="store_true")

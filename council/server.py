@@ -11,7 +11,7 @@ try:  # mcp 1.x
 except ModuleNotFoundError:  # mcp 2.x renamed FastMCP to MCPServer
     from mcp.server.mcpserver import Context, MCPServer as FastMCP
 
-from . import engine, runs, scrapers
+from . import engine, runs, scrapers, templates
 from .config import DOMAIN_KEYS, env, resolve_roster
 from .providers import credential_problem, known_providers, list_models
 
@@ -202,6 +202,47 @@ async def council_runs(action: str = "list", name: str = "", section: str = "", 
         f"{r.get('question', '')[:80]} | {r['kb']} KB"
         for r in rows
     )
+
+
+@mcp.tool()
+async def list_templates() -> str:
+    """List the council templates (ready made briefs with their own roles and verdict sections) and their fields."""
+    _guard()
+    out = []
+    for t in templates.TEMPLATES.values():
+        fields = ", ".join(f"{f.key}{'*' if f.required else ''}" + (f" [{'|'.join(f.options)}]" if f.options else "")
+                           for f in t.fields)
+        out.append(f"- {t.key}: {t.title}. {t.tagline}\n  fields (* required): {fields}\n  default mode {t.default_mode}, "
+                   f"roster {t.roster_domain}" + (f"\n  privacy: {t.privacy_note}" if t.privacy_note else ""))
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def council_template(
+    template: str,
+    ctx: Context,
+    inputs_json: str = "{}",
+    mode: str = "",
+    rounds: int = 0,
+    workers: int = 6,
+    research: bool | None = None,
+    cross_exam: bool = True,
+    detail: str = "auto",
+) -> str:
+    """Run a council template: idea (evaluate a new mobile, web, Web3 or AI idea), position (review a stock position
+    you hold), personal (your own financial situation), viral (fact check a viral claim), aijob (will AI replace my
+    job). inputs_json is a JSON object with the template fields (see list_templates). mode is debate, swarm, deep or
+    research (default: the template default). Each template has its own seat roles and verdict sections."""
+    _guard()
+    t = templates.get(template)
+    if not t:
+        return "Unknown template. Use one of: " + ", ".join(templates.TEMPLATES)
+    log = _logger(ctx)
+    try:
+        return await templates.run(t, json.loads(inputs_json or "{}"), mode, rounds, workers, research, True,
+                                   cross_exam, log, detail)
+    except ValueError as e:
+        return str(e)
 
 
 @mcp.tool()

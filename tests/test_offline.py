@@ -320,7 +320,7 @@ async def test_server_tools():
     expected = {"council_status", "council_debate", "council_swarm", "council_research",
                 "web_search", "fetch_page", "stock_snapshot", "community_search",
                 "apify_run", "list_provider_models", "council_doctor", "council_deep",
-                "council_runs", "sec_filings", "google_news", "composio_run"}
+                "council_runs", "sec_filings", "google_news", "composio_run", "council_template", "list_templates"}
     assert expected <= names, expected - names
     await server.mcp.call_tool("council_status", {})
 
@@ -459,6 +459,87 @@ async def test_agents_and_commands():
         body = (root / "commands" / cmd).read_text(encoding="utf-8")
         for ref in set(_re.findall(r"council-[a-z-]+", body)):
             assert ref in names, (cmd, ref)
+
+
+# ------------------------------------------------------------------ templates
+
+def test_templates_build():
+    from council import templates
+
+    assert set(templates.TEMPLATES) == {"idea", "position", "personal", "viral", "aijob"}
+    idea = templates.get("idea")
+    q = idea.question({"kind": "Web3 / crypto", "idea": "NFT concert tickets"})
+    assert q.startswith("Evaluate this Web3 / crypto idea: NFT concert tickets")
+    assert "Token necessity test" in q and "App Store" not in q
+    assert idea.missing({"kind": "Mobile app"}) == ["The idea"]
+    pos = templates.get("position")
+    assert pos.tickers({"ticker": " nvda$ "}) == ["NVDA"]
+    assert "add, hold, trim, exit" in pos.question({"ticker": "NVDA"})
+    assert "buy, sell or hold" in pos.domain.guardrail
+    assert templates.get("finance") is templates.get("personal")  # command alias
+    for t in templates.TEMPLATES.values():
+        assert t.roster_domain in config.DOMAIN_KEYS and t.evidence_domain in config.DOMAIN_KEYS
+        assert len(t.domain.roles) >= 5 and len(t.domain.verdict_sections) >= 5
+        assert any(f.required for f in t.fields)
+
+
+def test_personal_template_keeps_details_out_of_search():
+    from council import templates
+
+    t = templates.get("personal")
+    inputs = {"country": "Israel", "income": "18,537 ILS", "debts": "car loan 45,000", "goals": "apartment in 4 years"}
+    q = t.search_query(inputs)
+    assert "18,537" not in q and "45,000" not in q and "apartment" not in q and "Israel" in q
+    assert t.research_default is False and templates.worker_research(t, True) is False
+    assert "18,537 ILS" in t.question(inputs)  # the seats still see the details
+
+
+async def test_template_debate_uses_template_roles():
+    from council import templates
+
+    async def offline(t):
+        raise scrapers.ScrapeError("offline test")
+
+    saved = (scrapers.stock_snapshot, scrapers.edgar_snapshot)
+    scrapers.stock_snapshot = scrapers.edgar_snapshot = offline
+    try:
+        out = await templates.run(templates.get("position"), {"ticker": "ACME", "avg_cost": "10"}, rounds=1,
+                                  research=False, cross_exam=False, detail="full")
+    finally:
+        scrapers.stock_snapshot, scrapers.edgar_snapshot = saved
+    assert "Stock position review" in out and "Thesis auditor" in out
+    assert "mock/bull" in out  # position sits on the stock roster
+    rows = runs.list_runs(100)
+    assert any(r.get("domain") == "position" and r.get("question") == "Review my position in ACME" for r in rows)
+    try:
+        await templates.run(templates.get("idea"), {"kind": "Mobile app"})
+        raise AssertionError("missing field should raise")
+    except ValueError as e:
+        assert "The idea" in str(e)
+
+
+def test_web_template_job():
+    import time
+
+    with _client() as c:
+        tl = c.get("/api/templates").json()
+        assert [t["key"] for t in tl] == ["idea", "position", "personal", "viral", "aijob"]
+        h = {"X-Council": "1"}
+        pv = c.post("/api/templates/viral/preview", headers=h, json={"inputs": {"claim": "Sharks on the highway"}}).json()
+        assert pv["question"].startswith("Fact check this claim") and pv["missing"] == []
+        assert c.post("/api/run", headers=h, json={"mode": "debate", "template": "idea", "inputs": {}}).status_code == 400
+        r = c.post("/api/run", headers=h, json={"mode": "swarm", "template": "personal", "workers": 2, "review": False,
+                                                 "inputs": {"goals": "retire at 60", "income": "20,000"}})
+        jid = r.json()["id"]
+        for _ in range(200):
+            snap = c.get(f"/api/run/{jid}").json()
+            if snap["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert snap["status"] == "done", snap
+        assert snap["params"]["template"] == "personal" and snap["params"]["title"].startswith("Review my financial")
+        roster_ev = next(e for e in snap["events_list"] if e["type"] == "roster")
+        assert roster_ev["domain"] == "personal" and roster_ev["roster_domain"] == "longterm"
 
 
 if __name__ == "__main__":

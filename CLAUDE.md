@@ -14,8 +14,9 @@ This repo is a multi-model research council. It runs as an MCP server named supe
 - web_search, fetch_page, stock_snapshot, sec_filings, google_news, community_search: single scrapers you can use directly.
 - apify_run and composio_run: cost credits, so ask before using them. composio_run only runs allowlisted slugs.
 - list_provider_models: current model ids for a provider key.
+- list_templates and council_template: five ready made briefs with their own roles and verdict sections. idea (evaluate a mobile, web, Web3 or AI idea), position (review a stock position the user holds), personal (the user's own financial situation), viral (fact check a viral claim), aijob (will AI replace my job). Pass the fields as inputs_json. Prefer a template over a free debate when the request matches one.
 
-Slash commands: /council, /stock, /longterm, /idea, /swarm, /deep, /doctor, /panel, /verify, /ui.
+Slash commands: /council, /stock, /longterm, /idea, /swarm, /deep, /doctor, /panel, /verify, /ui, /template.
 
 ## Agents
 
@@ -26,7 +27,7 @@ Subagents in .claude/agents each drive the council in one way: council-researche
 
 ## Web UI
 
-bash scripts/ui.sh (or /ui) starts a local page on http://127.0.0.1:8765 that streams every mode live: seats thinking, each turn, the cross examination as a conversation, confidence chart, verdict, evidence, run history, roster and keys editor, health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
+bash scripts/ui.sh (or /ui) starts a terminal style console on http://127.0.0.1:8765. It has a command line (plain text runs a debate, / commands with autocomplete), forms for the five templates with a live command and prompt preview, and a live view of every mode: the seats table, transcript, cross examination, confidence, swarm board, evidence and log. It also has run history, a roster and keys editor, and a health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
 
 ## Rules
 
@@ -39,6 +40,7 @@ bash scripts/ui.sh (or /ui) starts a local page on http://127.0.0.1:8765 that st
 - When a tool returns the short view, read the full run with council_runs before you give a verdict.
 - Seats can agree for shallow reasons. When the council is unanimous, say whether the agreement is backed by evidence or is just a shared prior. A confidence spread of 4 or more means the council is split; say so.
 - Stock and investing output is research support, not advice. Present the case for and against, risks and what to verify. No buy, sell or hold calls.
+- The personal template is general education, not licensed advice. Give priorities, options and tradeoffs with the user's own numbers, name products only as categories, and list what a licensed adviser should confirm. Never put the user's personal details into a web search.
 
 ## Adding or changing a model
 
@@ -55,8 +57,9 @@ Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses th
 - council/scrapers.py: search chain, pages, stocks, news, communities, Apify, Composio, evidence packs
 - council/edgar.py: SEC EDGAR filings and annual figures
 - council/runs.py: saving, listing and reading runs
+- council/templates.py: the five templates (fields, question builder, roles, verdict sections, evidence plan, privacy rules)
 - council/web.py: web UI server (JSON API, live events over SSE, .env editing with secrets write only)
-- ui/: the web page (index.html, app.js, md.js safe markdown renderer, styles.css), no build step
+- ui/: the console (index.html, app.js, md.js safe markdown renderer, banner.js, styles.css), no build step
 - .claude/agents: council subagents; .claude/commands: slash commands
 - council/roles.py: role presets per domain
 - tests/test_offline.py: offline tests with the mock provider, run with .venv/bin/python tests/test_offline.py

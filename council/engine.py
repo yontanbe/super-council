@@ -49,6 +49,18 @@ def domain_key(key: str) -> str:
     return k if k in DOMAINS else "general"
 
 
+def resolve(domain: str) -> tuple[str, str, Domain]:
+    """(run key, roster domain, Domain). A template key brings its own roles and
+    verdict sections but sits on the roster of its base domain."""
+    from .templates import get as get_template
+
+    t = get_template(domain)
+    if t:
+        return t.key, t.roster_domain, t.domain
+    k = domain_key(domain)
+    return k, k, DOMAINS[k]
+
+
 # ------------------------------------------------------------------ rosters
 
 def _split(seats) -> tuple[list[Seat], list[tuple[Seat, str]]]:
@@ -463,15 +475,14 @@ async def debate_run(
 ) -> DebateResult:
     """Every seat answers independently, cross examines a neighbour, then reads
     the others and revises. The chair writes the verdict."""
-    key = domain_key(domain)
-    dom = DOMAINS[key]
+    key, rkey, dom = resolve(domain)
     rounds = max(1, min(int(rounds), 4))
     if cross_exam is None:
         cross_exam = env_bool("COUNCIL_CROSS_EXAM", False)
-    active, skipped, r = roster(key)
+    active, skipped, r = roster(rkey)
     chair = pick_chair(active, r)
     words = env_int("COUNCIL_WORDS", 350)
-    await _emit(log, "roster", mode="debate", domain=key, seats=_seats_json(active), chair=chair.id,
+    await _emit(log, "roster", mode="debate", domain=key, roster_domain=rkey, seats=_seats_json(active), chair=chair.id,
                 skipped=[{"seat": s.id, "reason": why} for s, why in skipped],
                 roles={s.id: dom.roles[i % len(dom.roles)].name for i, s in enumerate(active)},
                 rounds=rounds, cross_exam=bool(cross_exam))
@@ -639,15 +650,14 @@ async def swarm_run(
 ) -> SwarmResult:
     """Chair splits the question into sub questions, many workers research them
     in parallel across all models, then the chair merges the reports."""
-    key = domain_key(domain)
-    dom = DOMAINS[key]
+    key, rkey, dom = resolve(domain)
     workers = max(2, min(int(workers), 24))
-    active, skipped, r = roster(key)
+    active, skipped, r = roster(rkey)
     chair = pick_chair(active, r)
     pool = worker_roster(r, active)
     critics = review_roster(r, active)
     words = env_int("COUNCIL_WORDS_SWARM", 300)
-    await _emit(log, "roster", mode="swarm", domain=key, seats=_seats_json(pool), chair=chair.id,
+    await _emit(log, "roster", mode="swarm", domain=key, roster_domain=rkey, seats=_seats_json(pool), chair=chair.id,
                 skipped=[{"seat": s.id, "reason": why} for s, why in skipped],
                 reviewers=_seats_json(critics) if review else [], workers=workers)
     await _emit(log, "phase", name="plan")
@@ -800,7 +810,7 @@ async def deep_run(
 ) -> DeepResult:
     """Breadth then depth: a swarm maps the question, then the full council
     debates with the swarm findings added to the evidence pack."""
-    key = domain_key(domain)
+    key, _, dom = resolve(domain)
     if log:
         await log("deep mode, phase 1 of 2: swarm")
     await _emit(log, "stage", name="swarm")
@@ -823,7 +833,7 @@ async def deep_run(
     db = await debate_run(question, key, rounds, evidence2, True, log, cross_exam, save=False)
 
     swarm_part = "\n\n".join([
-        f"# Super Council deep run: {DOMAINS[key].title}",
+        f"# Super Council deep run: {dom.title}",
         f"Question: {question}",
         "## Swarm phase",
         "Sub questions:\n" + "\n".join(f"- {q}" for q in sw.subqs),

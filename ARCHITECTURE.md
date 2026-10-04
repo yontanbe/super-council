@@ -67,14 +67,28 @@ council/runs.py   runs/<date>_<mode>_<domain>_<slug>.md with a header, the full
 council_runs tool  list runs, read a whole run or one section
 ```
 
+## Templates
+
+council/templates.py defines five briefs: idea, position, personal, viral and aijob. Each one has:
+
+- form fields with types, options and required flags
+- a question builder: an intro line, the user's details, then a list of points the council must cover (for idea, the list changes with the chosen platform)
+- its own Domain: seat roles, focus, guardrail and verdict sections
+- a roster domain (which COUNCIL_SEATS_<DOMAIN> list sits at the table) and an evidence domain (which evidence plan runs)
+- a search query built only from safe fields, plus ticker and link fields for the evidence pack
+- a privacy rule: the personal template has research off by default, searches only a generic query, and never lets swarm workers search with sub questions that could carry personal numbers
+
+engine.resolve(domain) accepts a template key, so debate_run, swarm_run and deep_run work unchanged. Runs are saved under the template key, and the run header keeps only the first line of the built question.
+
 ## Web UI and agents
 
 ```
-browser (ui/app.js, RTL, dark or light)
+browser (ui/app.js: terminal style console, command line, dark or light)
    |  fetch JSON + EventSource (SSE), header X-Council on writes
    v
 council/web.py (Starlette on 127.0.0.1)
    |-- /api/status, /api/settings, /api/models     roster, keys set or not, model lists
+   |-- /api/templates, /api/templates/{k}/preview  template forms and the exact prompt
    |-- /api/run  -> Job (asyncio task)              debate, swarm, deep, research, doctor
    |      engine emits events through log.event:
    |      roster, phase, turn, plan, stage, swarm_done, doctor_seat, result

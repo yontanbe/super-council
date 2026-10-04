@@ -21,7 +21,8 @@ def save_run(md: str, key: str, mode: str, question: str, seats: str = "") -> Pa
         while path.exists():
             n += 1
             path = config.RUNS_DIR / f"{now:%Y%m%d-%H%M%S}_{mode}_{key}_{slug}_{n}.md"
-        q = " ".join(question.split())[:300]
+        first = next((ln for ln in question.splitlines() if ln.strip()), question)
+        q = " ".join(first.split())[:300]
         head = "\n".join([
             "---",
             f"date: {now:%Y-%m-%d %H:%M:%S}",

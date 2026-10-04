@@ -38,7 +38,18 @@ const SECTION_HINTS = [
   "thesis", "what has to go right", "what could break", "realistic return", "portfolio fit",
   "the idea in one sentence", "evidence of demand", "competition", "distribution", "top risks",
   "two week validation", "dissent register", "claim check", "gaps",
+  "verdict", "kill criteria", "platform specific risks", "distribution and unit economics", "thesis check",
+  "position risk", "options and their conditions", "signals", "where you stand", "priority order",
+  "options and tradeoffs", "risks and gaps", "questions to bring", "assumptions", "what is actually true",
+  "where the claim came from", "what is missing", "exposure score", "tasks ai", "timeline", "what protects you",
+  "moves for the next", "what to verify", "merged findings", "open questions",
 ];
+export function setSectionHints(list) {
+  for (const x of list) {
+    const h = String(x).toLowerCase().split(/[:(]/)[0].trim().split(" ").slice(0, 4).join(" ");
+    if (h && !SECTION_HINTS.includes(h)) SECTION_HINTS.push(h);
+  }
+}
 
 function isSectionLine(line) {
   const t = line.trim().replace(/[:：]\s*$/, "").toLowerCase();
@@ -77,7 +88,7 @@ export function md(src, opts = {}) {
     if (conf) {
       flushPara(); flushList();
       const n = Math.min(10, +conf[1]);
-      out.push(`<div class="conf-line"><span class="conf-badge" style="--v:${n}">${n}/10</span><span>ביטחון${conf[2] ? " " + esc(conf[2].trim()) : ""}</span></div>`);
+      out.push(`<div class="conf-line"><span class="conf-badge" style="--v:${n}">${n}/10</span><span>confidence${conf[2] ? " " + esc(conf[2].trim()) : ""}</span></div>`);
       continue;
     }
     const hm = line.match(/^(#{1,4})\s+(.*)$/);
@@ -89,7 +100,7 @@ export function md(src, opts = {}) {
     }
     if (/^GAPS:/i.test(line.trim())) {
       flushPara(); flushList();
-      out.push(`<div class="gaps"><span>פערים</span>${inline(line.trim().slice(5))}</div>`);
+      out.push(`<div class="gaps"><span>gaps</span>${inline(line.trim().slice(5))}</div>`);
       continue;
     }
     const li = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);

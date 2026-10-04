@@ -27,7 +27,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__, engine, runs, scrapers
+from . import __version__, engine, runs, scrapers, templates
 from .config import DOMAIN_KEYS, ROOT, env, env_bool, parse_seats, resolve_roster
 from .providers import OPENAI_COMPAT, credential_problem, known_providers, list_models, redact
 from .roles import DOMAINS
@@ -170,17 +170,26 @@ async def _execute(job: Job) -> None:
             data = await engine.doctor_data(p.get("domain", ""), bool(p.get("scrapers")), log)
             job.result = {"mode": "doctor", **data}
         else:
-            key = engine.domain_key(p.get("domain", "general"))
+            tpl = templates.get(p.get("template", "")) if p.get("template") else None
+            key = tpl.key if tpl else engine.domain_key(p.get("domain", "general"))
             q = p["question"]
             tickers, urls = _csv(p.get("tickers")), _csv(p.get("urls"))
             research = bool(p.get("research", True))
+            if tpl:
+                inputs = p.get("inputs") or {}
+                tickers, urls = tpl.tickers(inputs), tpl.urls(inputs)
             evidence = ""
             if job.kind != "swarm" or tickers or urls:
                 await job.emit({"type": "phase", "name": "evidence"})
                 await log("gathering evidence")
                 ev_research = research if job.kind != "swarm" else False
-                evidence = await scrapers.build_evidence(key, q, tickers, urls, research=ev_research)
+                if tpl:
+                    evidence = await templates.evidence_for(tpl, p.get("inputs") or {}, ev_research)
+                else:
+                    evidence = await scrapers.build_evidence(key, q, tickers, urls, research=ev_research)
                 await job.emit({"type": "evidence", **_evidence_json(evidence)})
+            if tpl:
+                research = templates.worker_research(tpl, research)
             if job.kind == "research":
                 job.result = {"mode": "research", "evidence": _evidence_json(evidence), "text": evidence}
             elif job.kind == "debate":
@@ -305,6 +314,20 @@ async def api_settings(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "updated": sorted(updates)})
 
 
+async def api_templates(request: Request) -> JSONResponse:
+    return JSONResponse([t.json() for t in templates.TEMPLATES.values()])
+
+
+async def api_template_preview(request: Request) -> JSONResponse:
+    tpl = templates.get(request.path_params["key"])
+    if not tpl:
+        return JSONResponse({"error": "unknown template"}, status_code=404)
+    body = await request.json()
+    inputs = body.get("inputs") or {}
+    return JSONResponse({"question": tpl.question(inputs), "search": tpl.search_query(inputs),
+                         "tickers": tpl.tickers(inputs), "urls": tpl.urls(inputs), "missing": tpl.missing(inputs)})
+
+
 async def api_models(request: Request) -> JSONResponse:
     provider = request.query_params.get("provider", "")
     try:
@@ -318,10 +341,22 @@ async def api_start(request: Request) -> JSONResponse:
     kind = body.get("mode", "debate")
     if kind not in ("debate", "swarm", "deep", "research", "doctor"):
         return JSONResponse({"error": "unknown mode"}, status_code=400)
-    if kind != "doctor" and not str(body.get("question", "")).strip():
-        return JSONResponse({"error": "question is empty"}, status_code=400)
     params = {k: body.get(k) for k in ("question", "domain", "rounds", "workers", "tickers", "urls",
                                        "research", "review", "cross_exam", "scrapers") if k in body}
+    if body.get("template"):
+        tpl = templates.get(str(body["template"]))
+        if not tpl:
+            return JSONResponse({"error": "unknown template"}, status_code=400)
+        inputs = tpl.clean(body.get("inputs") or {})
+        missing = tpl.missing(inputs)
+        if missing:
+            return JSONResponse({"error": "missing: " + ", ".join(missing)}, status_code=400)
+        params.update({"template": tpl.key, "inputs": inputs, "question": tpl.question(inputs),
+                       "title": tpl.title_for(inputs), "domain": tpl.roster_domain})
+        params.setdefault("research", tpl.research_default)
+        params.setdefault("rounds", tpl.default_rounds)
+    if kind != "doctor" and not str(params.get("question", "")).strip():
+        return JSONResponse({"error": "question is empty"}, status_code=400)
     if len(JOBS) >= MAX_JOBS:
         for jid in sorted(JOBS, key=lambda j: JOBS[j].created)[: len(JOBS) - MAX_JOBS + 1]:
             if JOBS[jid].status != "running":
@@ -409,6 +444,8 @@ def create_app() -> Starlette:
         Route("/api/status", api_status),
         Route("/api/settings", api_settings, methods=["GET", "POST"]),
         Route("/api/models", api_models),
+        Route("/api/templates", api_templates),
+        Route("/api/templates/{key}/preview", api_template_preview, methods=["POST"]),
         Route("/api/jobs", api_jobs),
         Route("/api/run", api_start, methods=["POST"]),
         Route("/api/run/{jid}", api_job),
