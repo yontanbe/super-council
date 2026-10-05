@@ -21,7 +21,8 @@ council/server.py  (16 tools)          council/web.py  (local UI, same engine)
  |     |-- stock snapshot      yfinance (fundamentals, 1y prices, headlines)
  |     |-- SEC EDGAR           council/edgar.py (filings list, 5y annual figures)
  |     |-- Google News         RSS headlines, outlet, date
- |     |-- search chain        Tavily -> Exa -> Composio -> DuckDuckGo
+ |     |-- search              Tavily + Exa + Composio + DuckDuckGo in parallel, merged and deduped
+ |     |-- depth               quick, standard or deep: queries, pages and pack size
  |     |-- pages               Firecrawl or local fetch + trafilatura
  |     |-- communities         Hacker News, Reddit (product domain)
  |     '-> one numbered evidence pack [S1] [S2] ... plus SCRAPER NOTES
@@ -32,6 +33,7 @@ council/engine.py
  |-- debate_run
  |     round 1          every seat answers alone, in its role, ends with CONFIDENCE: n/10
  |     cross exam       each seat asks its neighbour one pointed question, the neighbour answers
+ |     gap search       depth deep: the seats' GAPS lines become new searches, new [Sn] blocks join the evidence
  |     rounds 2..4      every seat reads all answers and the cross exam, concedes and revises
  |     confidence       per seat drift (7 -> 5), median, mean, spread
  |     claim check      numbers in the final answers that appear nowhere in the evidence
@@ -101,6 +103,23 @@ The same engine functions serve the MCP tools and the UI. The MCP logger ignores
 Guards: the server refuses any Host or Origin that is not local, and every POST needs the X-Council header, which a foreign page cannot send without a CORS preflight the server never approves. Settings are an allowlist of plain variables. Secrets can be written but the API only ever returns whether each one is set. Seat answers and evidence are rendered by ui/md.js, which escapes all HTML first.
 
 Claude Code subagents (.claude/agents) sit one level above the MCP tools. Each drives a mode (debate per domain, swarm, deep), and two of them, council-fact-checker and council-red-team, check a finished run from outside the council. /panel runs a debate agent and a swarm agent in parallel, then both checkers in parallel, and Claude Code merges the four reports.
+
+## Research depth and search
+
+scrapers.web_search asks every ready engine in COUNCIL_SEARCH_PROVIDERS at once (COUNCIL_SEARCH_MODE=all). `_merge_results` then:
+
+- interleaves the result lists by rank
+- dedupes pages by normalized URL (no www, no tracking parameters, no trailing slash)
+- keeps the longer snippet and any full page text
+- tags each page with every engine that found it
+- moves pages several engines agree on to the top
+
+scrapers.DEPTHS holds one profile per depth: queries, results per engine, links kept per query, pages, characters per page, pack size, swarm worker limits, and how much evidence the chair sees.
+
+- `_auto_queries` expands the question into angle queries (data, criticism, news, counter arguments, domain specific angles) without calling a model.
+- At deep depth, Exa returns page text, so those pages are not fetched again.
+- engine `_followup` collects the GAPS lines after round 1 (`_gap_queries`) and calls `scrapers.followup_evidence`. That function numbers its blocks after the last [Sn] and skips URLs already in the pack.
+- Templates with a privacy rule never run the follow-up pass.
 
 ## Roster resolution
 

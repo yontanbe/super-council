@@ -50,7 +50,8 @@ def _logger(ctx: Context):
 def _rows(rows: list[dict]) -> str:
     if not rows:
         return "No results."
-    return "\n".join(f"- {r['title']}\n  {r['url']}\n  {r['snippet'][:300]}" for r in rows)
+    return "\n".join(f"- {r['title']}" + (f" [{', '.join(r['engines'])}]" if r.get("engines") else "")
+                     + f"\n  {r['url']}\n  {r['snippet'][:300]}" for r in rows)
 
 
 def _seat_line(s) -> str:
@@ -82,7 +83,9 @@ async def council_status() -> str:
     lines += [_seat_line(s) for s in g.review_seats]
     chain = ", ".join(f"{n}{'' if ok else ' (no key)'}" for n, ok in scrapers.search_backends())
     lines.append("Scrapers:")
-    lines.append(f"  - search chain: {chain or 'empty, check COUNCIL_SEARCH_PROVIDERS'}")
+    lines.append(f"  - search engines ({'all at once, merged' if scrapers.search_mode() == 'all' else 'first that answers'}): "
+                 f"{chain or 'empty, check COUNCIL_SEARCH_PROVIDERS'}")
+    lines.append(f"  - research depth: {scrapers.depth_key()} (quick, standard or deep; council_deep always deep)")
     lines.append("  - pages: " + ("Firecrawl, local fallback" if env("FIRECRAWL_API_KEY") else "local fetch"))
     lines.append("  - stocks: yfinance; SEC EDGAR " + ("off" if env("COUNCIL_EDGAR") in ("0", "false") else "on")
                  + ("" if env("EDGAR_USER_AGENT") else " (set EDGAR_USER_AGENT to your name and email)"))
@@ -117,19 +120,23 @@ async def council_debate(
     synthesize: bool = True,
     cross_exam: bool | None = None,
     detail: str = "auto",
+    depth: str = "",
 ) -> str:
     """Run the full council. Every seat (Claude, OpenAI, Kimi, GLM, DeepSeek, Nemotron, Gemini, Hugging Face and
     more) answers independently, then reads the others and revises. cross_exam makes every seat put one pointed
     question to another seat, which must answer, before the revision round (default from COUNCIL_CROSS_EXAM).
     Domain is one of: general, stock, longterm, product. tickers is a comma separated list for stock and longterm.
     urls are extra pages to read. research gathers web evidence first. detail is auto, full or brief: long
-    transcripts are shortened automatically and the full one is saved under runs/ (read it with council_runs)."""
+    transcripts are shortened automatically and the full one is saved under runs/ (read it with council_runs). depth is quick, standard or deep (empty: COUNCIL_RESEARCH_DEPTH): how many queries and pages the research covers. Every configured search engine (Tavily, Exa, Composio, DuckDuckGo) is asked and the results merged. At
+    depth deep the seats' reported gaps get a second research pass before the revision round."""
     _guard()
     log = _logger(ctx)
     key = engine.domain_key(domain)
-    await log("gathering evidence")
-    evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research)
-    return await engine.debate(question, key, rounds, evidence, synthesize, log, cross_exam, detail)
+    dk = scrapers.depth_key(depth)
+    await log(f"gathering evidence ({dk})")
+    evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research, depth=dk)
+    return await engine.debate(question, key, rounds, evidence, synthesize, log, cross_exam, detail, dk,
+                               followup=research and dk == "deep")
 
 
 @mcp.tool()
@@ -143,17 +150,19 @@ async def council_swarm(
     research: bool = True,
     review: bool = False,
     detail: str = "auto",
+    depth: str = "",
 ) -> str:
     """Swarm mode for breadth. The chair splits the question into sub questions, many workers (COUNCIL_SWARM_SEATS,
     or the domain seats) research them in parallel, each with its own web research, then the chair merges
-    everything. Set review to true for a red team pass where another seat critiques every report."""
+    everything. Set review to true for a red team pass where another seat critiques every report. depth is quick, standard or deep (empty: COUNCIL_RESEARCH_DEPTH): how many queries and pages the research covers. Every configured search engine (Tavily, Exa, Composio, DuckDuckGo) is asked and the results merged."""
     _guard()
     log = _logger(ctx)
     key = engine.domain_key(domain)
+    dk = scrapers.depth_key(depth)
     evidence = ""
     if tickers or urls:
-        evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=False)
-    return await engine.swarm(question, key, workers, evidence, research, review, True, log, detail)
+        evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=False, depth=dk)
+    return await engine.swarm(question, key, workers, evidence, research, review, True, log, detail, dk)
 
 
 @mcp.tool()
@@ -170,14 +179,15 @@ async def council_deep(
     detail: str = "auto",
 ) -> str:
     """Deepest mode: a swarm maps the question first, then the full council debates with the swarm findings added
-    to the evidence pack (with cross examination). Costs roughly a swarm plus a debate. Use for important
-    questions."""
+    to the evidence pack (with cross examination). Research runs at depth deep: every search engine, up to 8 queries
+    and 16 pages, then a second research pass on the gaps the seats report. Costs roughly a swarm plus a debate.
+    Use for important questions."""
     _guard()
     log = _logger(ctx)
     key = engine.domain_key(domain)
-    await log("gathering evidence")
-    evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=True)
-    return await engine.deep(question, key, workers, rounds, evidence, True, review, cross_exam, log, detail)
+    await log("gathering evidence (deep)")
+    evidence = await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=True, depth="deep")
+    return await engine.deep(question, key, workers, rounds, evidence, True, review, cross_exam, log, detail, "deep")
 
 
 @mcp.tool()
@@ -228,11 +238,12 @@ async def council_template(
     research: bool | None = None,
     cross_exam: bool = True,
     detail: str = "auto",
+    depth: str = "",
 ) -> str:
     """Run a council template: idea (evaluate a new mobile, web, Web3 or AI idea), position (review a stock position
     you hold), personal (your own financial situation), viral (fact check a viral claim), aijob (will AI replace my
     job). inputs_json is a JSON object with the template fields (see list_templates). mode is debate, swarm, deep or
-    research (default: the template default). Each template has its own seat roles and verdict sections."""
+    research (default: the template default). Each template has its own seat roles and verdict sections. depth is quick, standard or deep (empty: COUNCIL_RESEARCH_DEPTH): how many queries and pages the research covers. Every configured search engine (Tavily, Exa, Composio, DuckDuckGo) is asked and the results merged."""
     _guard()
     t = templates.get(template)
     if not t:
@@ -240,25 +251,27 @@ async def council_template(
     log = _logger(ctx)
     try:
         return await templates.run(t, json.loads(inputs_json or "{}"), mode, rounds, workers, research, True,
-                                   cross_exam, log, detail)
+                                   cross_exam, log, detail, depth)
     except ValueError as e:
         return str(e)
 
 
 @mcp.tool()
 async def council_research(
-    question: str, domain: str = "general", tickers: str = "", urls: str = "", research: bool = True
+    question: str, domain: str = "general", tickers: str = "", urls: str = "", research: bool = True, depth: str = ""
 ) -> str:
     """Only gather the numbered evidence pack (search, pages, stock snapshots, SEC EDGAR, Google News,
-    communities). No models are called."""
+    communities). No models are called. depth is quick, standard or deep (empty: COUNCIL_RESEARCH_DEPTH): how many queries and pages the research covers. Every configured search engine (Tavily, Exa, Composio, DuckDuckGo) is asked and the results merged."""
     _guard()
     key = engine.domain_key(domain)
-    return await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research) or "No evidence gathered."
+    return await scrapers.build_evidence(key, question, _csv(tickers), _csv(urls), research=research,
+                                         depth=depth) or "No evidence gathered."
 
 
 @mcp.tool()
 async def web_search(query: str, n: int = 6) -> str:
-    """Search the web through the configured chain (Tavily, Exa, Composio, DuckDuckGo)."""
+    """Search the web with every configured engine at once (Tavily, Exa, Composio, DuckDuckGo) and merge the results.
+    Each result lists the engines that found it."""
     _guard()
     return _rows(await scrapers.web_search(query, n))
 

@@ -31,7 +31,7 @@ async def _run(a: argparse.Namespace) -> None:
             print(f"... {m}", flush=True)
 
         research = None if a.research is None else a.research == "on"
-        print(await templates.run(t, inputs, a.mode, a.rounds, a.workers, research, True, True, tlog, "full"))
+        print(await templates.run(t, inputs, a.mode, a.rounds, a.workers, research, True, True, tlog, "full", a.depth))
         return
     if a.cmd == "ui":
         import sys
@@ -53,23 +53,25 @@ async def _run(a: argparse.Namespace) -> None:
         return
     key = engine.domain_key(a.domain)
     if a.cmd == "research":
-        print(await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls)))
+        print(await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), depth=a.depth))
         return
 
     async def log(m: str) -> None:
         print(f"... {m}", flush=True)
 
     if a.cmd == "debate":
-        ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research)
-        print(await engine.debate(a.question, key, a.rounds, ev, True, log, a.cross_exam or None, "full"))
+        dk = scrapers.depth_key(a.depth)
+        ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research, depth=dk)
+        print(await engine.debate(a.question, key, a.rounds, ev, True, log, a.cross_exam or None, "full", dk,
+                                  followup=not a.no_research and dk == "deep"))
     elif a.cmd == "swarm":
         ev = ""
         if a.tickers or a.urls:
-            ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=False)
-        print(await engine.swarm(a.question, key, a.workers, ev, not a.no_research, a.review, True, log, "full"))
+            ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=False, depth=a.depth)
+        print(await engine.swarm(a.question, key, a.workers, ev, not a.no_research, a.review, True, log, "full", a.depth))
     elif a.cmd == "deep":
-        ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research)
-        print(await engine.deep(a.question, key, a.workers, a.rounds, ev, not a.no_research, True, True, log, "full"))
+        ev = await scrapers.build_evidence(key, a.question, _csv(a.tickers), _csv(a.urls), research=not a.no_research, depth="deep")
+        print(await engine.deep(a.question, key, a.workers, a.rounds, ev, not a.no_research, True, True, log, "full", "deep"))
 
 
 def main() -> None:
@@ -81,6 +83,8 @@ def main() -> None:
         s.add_argument("--domain", default="general")
         s.add_argument("--tickers", default="")
         s.add_argument("--urls", default="")
+        if name != "deep":
+            s.add_argument("--depth", choices=("quick", "standard", "deep"), default="")
         if name != "research":
             s.add_argument("--no-research", action="store_true")
         if name in ("debate", "deep"):
@@ -104,6 +108,7 @@ def main() -> None:
     tp.add_argument("--rounds", type=int, default=0)
     tp.add_argument("--workers", type=int, default=6)
     tp.add_argument("--research", choices=("on", "off"), default=None)
+    tp.add_argument("--depth", choices=("quick", "standard", "deep"), default="")
     u = sub.add_parser("ui")
     u.add_argument("--port", type=int, default=8765)
     u.add_argument("--open", action="store_true")

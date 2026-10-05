@@ -42,7 +42,8 @@ SETTING_KEYS = (
     + [f"COUNCIL_CHAIR_{d.upper()}" for d in DOMAIN_KEYS]
     + ["COUNCIL_SWARM_SEATS", "COUNCIL_REVIEW_SEATS", "COUNCIL_CROSS_EXAM", "COUNCIL_CLAIM_CHECK",
        "COUNCIL_LANGUAGE", "COUNCIL_WORDS", "COUNCIL_WORDS_SWARM", "COUNCIL_SYNTH_WORDS",
-       "COUNCIL_MAX_TOKENS", "COUNCIL_TIMEOUT", "COUNCIL_SEARCH_PROVIDERS", "COUNCIL_NEWS",
+       "COUNCIL_MAX_TOKENS", "COUNCIL_TIMEOUT", "COUNCIL_SEARCH_PROVIDERS", "COUNCIL_SEARCH_MODE",
+       "COUNCIL_RESEARCH_DEPTH", "COUNCIL_NEWS",
        "COUNCIL_NEWS_GENERAL", "COUNCIL_EDGAR", "EDGAR_USER_AGENT", "OPENROUTER_PROVIDER_ORDER"]
 )
 
@@ -164,7 +165,12 @@ async def _execute(job: Job) -> None:
     async def log(msg: str) -> None:
         await job.emit({"type": "log", "msg": msg})
 
-    log.event = job.emit  # type: ignore[attr-defined]
+    async def event(ev: dict) -> None:
+        if ev.get("type") == "evidence_add":  # follow-up research: send parsed blocks to the page
+            ev = {"type": "evidence_add", "queries": ev.get("queries", []), **_evidence_json(ev.get("text", ""))}
+        await job.emit(ev)
+
+    log.event = event  # type: ignore[attr-defined]
     try:
         if job.kind == "doctor":
             data = await engine.doctor_data(p.get("domain", ""), bool(p.get("scrapers")), log)
@@ -175,18 +181,19 @@ async def _execute(job: Job) -> None:
             q = p["question"]
             tickers, urls = _csv(p.get("tickers")), _csv(p.get("urls"))
             research = bool(p.get("research", True))
+            dk = "deep" if job.kind == "deep" else scrapers.depth_key(p.get("depth") or "")
             if tpl:
                 inputs = p.get("inputs") or {}
                 tickers, urls = tpl.tickers(inputs), tpl.urls(inputs)
             evidence = ""
             if job.kind != "swarm" or tickers or urls:
                 await job.emit({"type": "phase", "name": "evidence"})
-                await log("gathering evidence")
+                await log(f"gathering evidence ({dk})")
                 ev_research = research if job.kind != "swarm" else False
                 if tpl:
-                    evidence = await templates.evidence_for(tpl, p.get("inputs") or {}, ev_research)
+                    evidence = await templates.evidence_for(tpl, p.get("inputs") or {}, ev_research, dk)
                 else:
-                    evidence = await scrapers.build_evidence(key, q, tickers, urls, research=ev_research)
+                    evidence = await scrapers.build_evidence(key, q, tickers, urls, research=ev_research, depth=dk)
                 await job.emit({"type": "evidence", **_evidence_json(evidence)})
             if tpl:
                 research = templates.worker_research(tpl, research)
@@ -194,15 +201,16 @@ async def _execute(job: Job) -> None:
                 job.result = {"mode": "research", "evidence": _evidence_json(evidence), "text": evidence}
             elif job.kind == "debate":
                 res = await engine.debate_run(q, key, int(p.get("rounds", 2)), evidence, True, log,
-                                              p.get("cross_exam"))
+                                              p.get("cross_exam"), depth=dk, followup=research and dk == "deep")
                 job.result = {"mode": "debate", **_debate_json(res)}
             elif job.kind == "swarm":
                 res = await engine.swarm_run(q, key, int(p.get("workers", 8)), evidence, research,
-                                             bool(p.get("review", False)), True, log)
+                                             bool(p.get("review", False)), True, log, depth=dk)
                 job.result = {"mode": "swarm", **_swarm_json(res)}
             elif job.kind == "deep":
                 res = await engine.deep_run(q, key, int(p.get("workers", 6)), int(p.get("rounds", 2)), evidence,
-                                            research, bool(p.get("review", True)), bool(p.get("cross_exam", True)), log)
+                                            research, bool(p.get("review", True)), bool(p.get("cross_exam", True)), log,
+                                            depth=dk)
                 job.result = {"mode": "deep", "swarm": _swarm_json(res.swarm), "debate": _debate_json(res.debate),
                               "saved": res.saved.name if res.saved else None}
         job.status = "done"
@@ -283,7 +291,9 @@ async def api_status(request: Request) -> JSONResponse:
         },
         "defaults": {"cross_exam": env_bool("COUNCIL_CROSS_EXAM", False),
                      "claim_check": env_bool("COUNCIL_CLAIM_CHECK", True),
-                     "language": env("COUNCIL_LANGUAGE", "English")},
+                     "language": env("COUNCIL_LANGUAGE", "English"),
+                     "depth": scrapers.depth_key(), "search_mode": scrapers.search_mode()},
+        "depths": {k: {"queries": v["queries"], "pages": v["pages"], "pack": v["pack"]} for k, v in scrapers.DEPTHS.items()},
     })
 
 
@@ -342,7 +352,7 @@ async def api_start(request: Request) -> JSONResponse:
     if kind not in ("debate", "swarm", "deep", "research", "doctor"):
         return JSONResponse({"error": "unknown mode"}, status_code=400)
     params = {k: body.get(k) for k in ("question", "domain", "rounds", "workers", "tickers", "urls",
-                                       "research", "review", "cross_exam", "scrapers") if k in body}
+                                       "research", "review", "cross_exam", "scrapers", "depth") if k in body}
     if body.get("template"):
         tpl = templates.get(str(body["template"]))
         if not tpl:
