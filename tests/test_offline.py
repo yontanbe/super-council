@@ -330,7 +330,7 @@ async def test_status_shows_domains():
 
     out = await server.council_status()
     assert "Roster for stock" in out and "COUNCIL_SEATS_STOCK" in out
-    assert "mock:critic" in out and "search chain" in out
+    assert "mock:critic" in out and "search engines" in out and "research depth" in out
 
 
 def test_nested_guard():
@@ -540,6 +540,139 @@ def test_web_template_job():
         assert snap["params"]["template"] == "personal" and snap["params"]["title"].startswith("Review my financial")
         roster_ev = next(e for e in snap["events_list"] if e["type"] == "roster")
         assert roster_ev["domain"] == "personal" and roster_ev["roster_domain"] == "longterm"
+
+
+# ------------------------------------------------------------------ deep research
+
+class _env:
+    """Set env vars for one test and restore them after."""
+
+    def __init__(self, **kv):
+        self.kv, self.old = kv, {}
+
+    def __enter__(self):
+        for k, v in self.kv.items():
+            self.old[k] = os.environ.get(k)
+            os.environ[k] = v
+
+    def __exit__(self, *a):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_merge_results():
+    a = [{"title": "A", "url": "https://www.site.com/x/?utm_source=t", "snippet": "short"},
+         {"title": "B", "url": "https://b.com/1", "snippet": "b"}]
+    b = [{"title": "A2", "url": "http://site.com/x", "snippet": "a much longer snippet", "content": "full text " * 60},
+         {"title": "C", "url": "https://c.com/", "snippet": "c"}]
+    rows = scrapers._merge_results([("exa", a), ("ddg", b)], 10)
+    assert len(rows) == 3, rows
+    assert rows[0]["engines"] == ["exa", "ddg"] and rows[0]["snippet"] == "a much longer snippet" and rows[0]["content"]
+    assert [r["title"] for r in rows[1:]] == ["B", "C"]  # round robin by rank after the agreed page
+    assert len(scrapers._merge_results([("exa", a), ("ddg", b)], 2)) == 2
+    assert scrapers._norm_url("https://WWW.x.com/a/?gclid=1&id=3#top") == "x.com/a?id=3"
+
+
+async def test_search_fanout_and_first_mode():
+    calls = []
+
+    async def good(q, n):
+        calls.append("good")
+        return [{"title": "g", "url": "https://g.com", "snippet": "s"}]
+
+    async def bad(q, n):
+        calls.append("bad")
+        raise RuntimeError("boom")
+
+    async def other(q, n):
+        calls.append("other")
+        return [{"title": "o", "url": "https://o.com", "snippet": "s"}]
+
+    saved = dict(scrapers._SEARCHERS)
+    scrapers._SEARCHERS.update({"tavily": (bad, lambda: True), "exa": (good, lambda: True), "ddg": (other, lambda: True)})
+    try:
+        with _env(COUNCIL_SEARCH_PROVIDERS="tavily,exa,ddg", COUNCIL_SEARCH_MODE="all"):
+            rows = await scrapers.web_search("q", 5)
+            assert {r["url"] for r in rows} == {"https://g.com", "https://o.com"}
+            assert sorted(calls) == ["bad", "good", "other"]
+        calls.clear()
+        with _env(COUNCIL_SEARCH_PROVIDERS="tavily,exa,ddg", COUNCIL_SEARCH_MODE="first"):
+            rows = await scrapers.web_search("q", 5)
+            assert [r["url"] for r in rows] == ["https://g.com"] and rows[0]["engines"] == ["exa"]
+            assert calls == ["bad", "good"]
+    finally:
+        scrapers._SEARCHERS.clear()
+        scrapers._SEARCHERS.update(saved)
+
+
+async def test_research_depth():
+    import re as _re
+
+    with _env(COUNCIL_MOCK_SEARCH="1", COUNCIL_SEARCH_PROVIDERS="mockweb,mockexa", COUNCIL_NEWS="0"):
+        counts = {}
+        for d in ("quick", "standard", "deep"):
+            pack = await scrapers.build_evidence("general", "is coffee healthy", depth=d)
+            counts[d] = (len(_re.findall(r"^\[S\d+\] SEARCH", pack, _re.M)), len(_re.findall(r"^\[S\d+\] PAGE", pack, _re.M)))
+            assert len(pack) <= scrapers.profile(d)["pack"] + 30
+            assert "[mockexa, mockweb]" in pack or "[mockweb, mockexa]" in pack
+        assert counts["quick"][0] == 1 and counts["standard"][0] == 4 and counts["deep"][0] == 8, counts
+        assert counts["quick"][1] < counts["standard"][1] < counts["deep"][1], counts
+        w = await scrapers.quick_evidence("is tea healthy", depth="deep")
+        assert w.count("PAGE https://") == scrapers.profile("deep")["w_pages"]
+    assert scrapers.depth_key("nonsense") == "standard" and scrapers.depth_key("DEEP") == "deep"
+
+
+def test_gap_queries():
+    mk = lambda txt: engine.Turn(config.Seat("mock", "x"), "Analyst", 1, txt, True, 1.0)
+    turns = [mk("answer\nGAPS: no segment revenue data for the cloud unit; none\nCONFIDENCE: 6/10"),
+             mk("GAPS: could not verify segment revenue data for cloud unit"),
+             mk("GAPS: customer churn figures. pricing of the main competitor"),
+             engine.Turn(config.Seat("mock", "y"), "Skeptic", 1, "GAPS: ignored because failed", False, 1.0)]
+    qs = engine._gap_queries(turns, "Is ACME cloud business durable?")
+    assert any("segment revenue data" in q for q in qs) and len([q for q in qs if "segment revenue" in q]) == 1, qs
+    assert any("customer churn figures" in q for q in qs) and any("main competitor" in q for q in qs), qs
+    assert all(q.startswith("Is ACME cloud") or "cloud" in q for q in qs), qs
+    assert not any("ignored" in q for q in qs) and len(qs) <= 4
+
+
+async def test_followup_research_pass():
+    events = []
+
+    async def log(m):
+        pass
+
+    async def ev(e):
+        events.append(e)
+
+    log.event = ev
+    with _env(COUNCIL_MOCK_SEARCH="1", COUNCIL_SEARCH_PROVIDERS="mockweb,mockexa", COUNCIL_NEWS="0"):
+        evidence = await scrapers.build_evidence("general", "is coffee healthy", depth="quick")
+        last = scrapers.last_block_index(evidence)
+        res = await engine.debate_run("Is coffee healthy?", "general", 2, evidence, True, log, False,
+                                      depth="deep", followup=True)
+    kinds = [e["type"] for e in events]
+    assert {"type": "phase", "name": "research2"}.items() <= next(e for e in events if e.get("name") == "research2").items()
+    add = next(e for e in events if e["type"] == "evidence_add")
+    assert f"[S{last + 1}] FOLLOW-UP SEARCH for gap:" in add["text"], add["text"][:200]
+    assert kinds.index("evidence_add") < max(i for i, e in enumerate(events) if e["type"] == "turn" and e["turn"]["round"] == 2)
+    text = res.saved.read_text()
+    assert "FOLLOW-UP SEARCH" in text and "GAPS:" in text
+    roster = next(e for e in events if e["type"] == "roster")
+    assert roster["depth"] == "deep" and roster["followup"] is True
+
+
+async def test_personal_template_never_runs_followup():
+    from council import templates
+
+    with _env(COUNCIL_MOCK_SEARCH="1", COUNCIL_SEARCH_PROVIDERS="mockweb,mockexa", COUNCIL_NEWS="0"):
+        out = await templates.run(templates.get("personal"), {"goals": "retire at 60", "income": "31,337 ILS"},
+                                  rounds=2, research=True, cross_exam=False, detail="full", depth="deep")
+    assert "FOLLOW-UP" not in out
+    name = next(r["name"] for r in runs.list_runs(100) if r.get("domain") == "personal")
+    assert "FOLLOW-UP" not in runs.read_run(name, "", 10**7)
 
 
 if __name__ == "__main__":

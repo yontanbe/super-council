@@ -12,7 +12,8 @@ import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import quote, urlparse
+from datetime import datetime
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 
 import httpx
 
@@ -91,29 +92,31 @@ def _exa_rows(data: dict) -> list[dict]:
         hl = x.get("highlights") or []
         snippet = " ... ".join(h for h in hl if isinstance(h, str)) or (x.get("text") or "")[:600]
         date = (x.get("publishedDate") or "")[:10]
-        out.append({
+        row = {
             "title": x.get("title") or "",
             "url": x.get("url") or "",
             "snippet": (f"{date} " if date else "") + snippet,
-        })
+        }
+        if isinstance(x.get("text"), str) and len(x["text"]) > 400:
+            row["content"] = x["text"]  # full page text: no second fetch needed
+        out.append(row)
     return out
 
 
-async def exa_search(query: str, n: int = 6) -> list[dict]:
-    """Exa neural search with highlights. Needs EXA_API_KEY."""
+async def exa_search(query: str, n: int = 6, text_chars: int = 0) -> list[dict]:
+    """Exa neural search with highlights. Needs EXA_API_KEY. With text_chars
+    it also returns the page text, so the page does not have to be fetched."""
     key = env("EXA_API_KEY")
     if not key:
         raise ScrapeError("EXA_API_KEY missing")
-    async with httpx.AsyncClient(timeout=40) as c:
+    contents: dict = {"highlights": {"maxCharacters": 600}}
+    if text_chars:
+        contents["text"] = {"maxCharacters": int(text_chars)}
+    async with httpx.AsyncClient(timeout=60 if text_chars else 40) as c:
         r = await c.post(
             "https://api.exa.ai/search",
             headers={"x-api-key": key},
-            json={
-                "query": query,
-                "numResults": n,
-                "type": env("EXA_SEARCH_TYPE", "auto"),
-                "contents": {"highlights": {"maxCharacters": 600}},
-            },
+            json={"query": query, "numResults": n, "type": env("EXA_SEARCH_TYPE", "auto"), "contents": contents},
         )
     if r.status_code >= 400:
         raise ScrapeError(f"exa HTTP {r.status_code}")
@@ -130,11 +133,36 @@ async def _composio_search(query: str, n: int) -> list[dict]:
     return _composio_rows(data)[:n]
 
 
+async def _mock_search(engine: str, query: str, n: int) -> list[dict]:
+    """Offline search for demos and tests (COUNCIL_MOCK_SEARCH=1). Two fake
+    engines that overlap on some pages, so merging is visible."""
+    await asyncio.sleep(0.05)
+    words = re.sub(r"[^\w ]", "", query.lower()).split()[:6]
+    slug = "-".join(words[:3]) + "-" + format(sum(map(ord, query)) * 7919 % 99991, "05d")  # unique per query
+    base = ["report", "study", "analysis", "review", "data", "news", "forum", "guide", "faq", "blog"]
+    start = 0 if engine == "mockweb" else 2
+    rows = []
+    for i in range(start, min(start + n, len(base))):
+        kind = base[i]
+        url = f"https://{kind}.example.org/{slug}"
+        rows.append({
+            "title": f"{kind.title()}: {' '.join(words[:5])}",
+            "url": url,
+            "snippet": f"Mock {kind} about {' '.join(words[:5])}. Revenue grew 24% while margins reached 22%.",
+            "content": f"MOCK PAGE ({kind}) for the query: {query}\n\n" + (
+                f"This {kind} discusses {' '.join(words)}. Revenue grew 24% year over year and the operating "
+                "margin reached 22%. Critics point to customer concentration and rising competition. ") * 4,
+        })
+    return rows
+
+
 _SEARCHERS = {
     "tavily": (_tavily, lambda: bool(env("TAVILY_API_KEY"))),
     "exa": (exa_search, lambda: bool(env("EXA_API_KEY"))),
     "composio": (_composio_search, lambda: bool(env("COMPOSIO_API_KEY"))),
     "ddg": (_ddg_async, lambda: True),
+    "mockweb": (lambda q, n: _mock_search("mockweb", q, n), lambda: env("COUNCIL_MOCK_SEARCH") == "1"),
+    "mockexa": (lambda q, n: _mock_search("mockexa", q, n), lambda: env("COUNCIL_MOCK_SEARCH") == "1"),
 }
 
 
@@ -148,23 +176,98 @@ def search_backends() -> list[tuple[str, bool]]:
     return [(name, _SEARCHERS[name][1]()) for name in _search_order()]
 
 
-async def web_search(query: str, n: int = 6) -> list[dict]:
-    """Walk the search chain (COUNCIL_SEARCH_PROVIDERS). The first backend that
-    is configured and returns rows wins; DuckDuckGo needs no key."""
+_TRACKING = re.compile(r"^(utm_\w+|fbclid|gclid|mc_cid|mc_eid|ref|ref_src|igshid|si)$", re.I)
+
+
+def _norm_url(url: str) -> str:
+    """A comparable form of a URL: no scheme, no www, no trackers, no fragment
+    or trailing slash. Used only to spot the same page found twice."""
+    try:
+        u = urlparse(url.strip())
+    except ValueError:
+        return url.strip().lower()
+    host = (u.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    query = urlencode([(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not _TRACKING.match(k)])
+    path = u.path.rstrip("/") or ""
+    return f"{host}{path}" + (f"?{query}" if query else "")
+
+
+def _merge_results(lists: list[tuple[str, list[dict]]], n: int) -> list[dict]:
+    """Merge results from several engines. Round robin by rank so every engine
+    gets a say, the same page found twice is kept once with every engine that
+    found it, and pages several engines agree on move to the front."""
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    depth = max((len(rows) for _, rows in lists), default=0)
+    for rank in range(depth):
+        for engine, rows in lists:
+            if rank >= len(rows):
+                continue
+            row = rows[rank]
+            url = (row.get("url") or "").strip()
+            if not url:
+                continue
+            key = _norm_url(url)
+            if key in merged:
+                m = merged[key]
+                if engine not in m["engines"]:
+                    m["engines"].append(engine)
+                if len(row.get("snippet") or "") > len(m.get("snippet") or ""):
+                    m["snippet"] = row["snippet"]
+                if row.get("content") and not m.get("content"):
+                    m["content"] = row["content"]
+                continue
+            merged[key] = {**row, "engines": [engine]}
+            order.append(key)
+    rows = [merged[k] for k in order]
+    first_pos = {k: i for i, k in enumerate(order)}
+    rows.sort(key=lambda r: (-len(r["engines"]), first_pos[_norm_url(r["url"])]))
+    return rows[:n]
+
+
+def search_mode() -> str:
+    return "first" if env("COUNCIL_SEARCH_MODE", "all").lower() == "first" else "all"
+
+
+async def _call_engine(name: str, query: str, n: int, text_chars: int) -> list[dict]:
+    fn = _SEARCHERS[name][0]
+    if name == "exa" and text_chars:
+        return await fn(query, n, text_chars)
+    return await fn(query, n)
+
+
+async def web_search(query: str, n: int = 6, text_chars: int = 0) -> list[dict]:
+    """Search the web with every configured engine (COUNCIL_SEARCH_MODE=all,
+    the default): Tavily, Exa, Composio and DuckDuckGo run in parallel and
+    their results are merged. COUNCIL_SEARCH_MODE=first keeps the old chain,
+    where the first engine that answers wins. DuckDuckGo needs no key."""
+    ready = [name for name, ok in search_backends() if ok]
     errors: list[str] = []
-    for name, ready in search_backends():
-        if not ready:
-            continue
-        fn = _SEARCHERS[name][0]
-        try:
-            rows = await fn(query, n)
-        except Exception as e:
-            errors.append(f"{name}: {_redact(str(e))[:160]}")
-            continue
-        if rows:
-            return rows
-        errors.append(f"{name}: no results")
-    raise ScrapeError("search failed. " + ("; ".join(errors) or "no search backend is configured"))
+    if search_mode() == "first":
+        for name in ready:
+            try:
+                rows = await _call_engine(name, query, n, text_chars)
+            except Exception as e:
+                errors.append(f"{name}: {_redact(str(e))[:160]}")
+                continue
+            if rows:
+                return [{**r, "engines": [name]} for r in rows]
+            errors.append(f"{name}: no results")
+        raise ScrapeError("search failed. " + ("; ".join(errors) or "no search backend is configured"))
+    results = await asyncio.gather(*[_call_engine(name, query, n, text_chars) for name in ready], return_exceptions=True)
+    lists: list[tuple[str, list[dict]]] = []
+    for name, res in zip(ready, results):
+        if isinstance(res, Exception):
+            errors.append(f"{name}: {_redact(str(res))[:160]}")
+        elif res:
+            lists.append((name, res))
+        else:
+            errors.append(f"{name}: no results")
+    if not lists:
+        raise ScrapeError("search failed. " + ("; ".join(errors) or "no search backend is configured"))
+    return _merge_results(lists, n * max(1, len(lists)))
 
 
 # ---------------------------------------------------------------- pages
@@ -484,24 +587,59 @@ async def apify_run(actor_id: str, run_input: dict, max_items: int = 50, timeout
 
 # ---------------------------------------------------------------- evidence packs
 
-def _auto_queries(domain: str, question: str, tickers: list[str]) -> list[str]:
+# ---------------------------------------------------------------- research depth
+
+DEPTHS: dict[str, dict[str, int]] = {
+    #               search                         pages                  pack     swarm worker                       chair
+    "quick":    dict(queries=1, per_engine=5, links=2, pages=4, page_chars=2500, pack=16000,
+                     w_results=4, w_pages=1, w_page_chars=1500, w_pack=5000, synth=6000),
+    "standard": dict(queries=4, per_engine=8, links=3, pages=8, page_chars=4000, pack=32000,
+                     w_results=6, w_pages=2, w_page_chars=2500, w_pack=8000, synth=10000),
+    "deep":     dict(queries=8, per_engine=10, links=3, pages=16, page_chars=7000, pack=70000,
+                     w_results=8, w_pages=4, w_page_chars=4000, w_pack=16000, synth=20000),
+}
+
+
+def depth_key(depth: str | None = None) -> str:
+    """quick, standard or deep. Empty means COUNCIL_RESEARCH_DEPTH (default standard)."""
+    d = (depth or env("COUNCIL_RESEARCH_DEPTH", "standard") or "standard").strip().lower()
+    return d if d in DEPTHS else "standard"
+
+
+def profile(depth: str | None = None) -> dict[str, int]:
+    return DEPTHS[depth_key(depth)]
+
+
+def _auto_queries(domain: str, question: str, tickers: list[str], max_q: int = 4) -> list[str]:
+    """Search queries for the evidence pack. Each extra query looks at the
+    question from another angle (data, criticism, news), without calling a model."""
     q = question.strip().replace("\n", " ")[:200]
-    if domain == "stock":
-        if tickers:
-            out: list[str] = []
-            for t in tickers[:3]:
-                out += [f"{t} stock outlook risks", f"{t} latest earnings results guidance"]
-            return out[:4]
-        return [q]
-    if domain == "longterm":
-        return [q, f"{q} long term outlook risks"][:2]
-    if domain == "product":
-        return [f"{q} existing alternatives competitors pricing", f"{q} problems complaints users"]
-    return [q]
+    year = datetime.now().year
+    if domain == "stock" and tickers:
+        angles = ["stock outlook risks", "latest earnings results guidance", "competition market share",
+                  "valuation analysis", "bear case risks short thesis", f"news {year}",
+                  "management strategy guidance", "analyst price target downgrade"]
+        out = [f"{t} {a}" for a in angles for t in tickers[:3]]
+    elif domain == "longterm":
+        out = [q, f"{q} long term outlook risks", f"{q} historical returns data", f"{q} fees costs taxes",
+               f"{q} criticism risks drawdown", f"{q} research study", f"{q} latest news {year}", f"{q} expert analysis"]
+    elif domain == "product":
+        out = [f"{q} existing alternatives competitors pricing", f"{q} problems complaints users",
+               f"{q} market size data", f"{q} reviews reddit", f"{q} startup funding", f"{q} latest news {year}",
+               f"{q} why startups failed", f"{q} how people solve this today"]
+    else:
+        out = [q, f"{q} research study evidence", f"{q} data statistics", f"{q} criticism problems",
+               f"{q} latest news {year}", f"{q} expert analysis", f"{q} counter arguments", f"{q} explained"]
+    seen, uniq = set(), []
+    for x in out:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            uniq.append(x)
+    return uniq[: max(1, max_q)]
 
 
-def _block(n: int, title: str, body: str) -> str:
-    cap = env_int("COUNCIL_MAX_BLOCK_CHARS", 5000)
+def _block(n: int | str, title: str, body: str, cap: int | None = None) -> str:
+    cap = cap or env_int("COUNCIL_MAX_BLOCK_CHARS", 5000)
     body = body.strip()
     if len(body) > cap:
         body = body[:cap] + " [block truncated]"
@@ -519,12 +657,17 @@ async def build_evidence(
     urls: list[str] | None = None,
     research: bool = True,
     news: bool | None = None,
+    depth: str | None = None,
 ) -> str:
     """Assemble one numbered evidence pack the whole council reasons over.
-    news forces Google News on or off for this pack (None: domain default)."""
+    news forces Google News on or off for this pack (None: domain default).
+    depth (quick, standard, deep) sets how many queries, engines' results and
+    pages go in; every configured search engine is asked (COUNCIL_SEARCH_MODE)."""
+    P = profile(depth)
+    deep = depth_key(depth) == "deep"
     tickers = [t for t in (tickers or []) if t][:5]
     urls = [u for u in (urls or []) if u][:5]
-    limit = env_int("COUNCIL_MAX_EVIDENCE_CHARS", 24000)
+    limit = P["pack"]
     blocks: list[str] = []
     notes: list[str] = []
 
@@ -560,19 +703,26 @@ async def build_evidence(
                 blocks.append(_block(len(blocks) + 1, f"{title} (Google News headlines)", _news_lines(res)))
 
     page_urls: list[str] = list(urls)
+    contents: dict[str, str] = {}
     if research:
-        queries = _auto_queries(domain, question, tickers)
-        results = await asyncio.gather(*[web_search(q) for q in queries], return_exceptions=True)
+        queries = _auto_queries(domain, question, tickers, P["queries"])
+        results = await asyncio.gather(
+            *[web_search(q, P["per_engine"], P["page_chars"] if deep else 0) for q in queries], return_exceptions=True)
         for q, res in zip(queries, results):
             if isinstance(res, Exception):
                 notes.append(f"search '{q}': {res}")
                 continue
-            for row in res[:2]:
-                if row["url"] and row["url"] not in page_urls and len(page_urls) < 7:
+            for row in res[: P["links"]]:
+                if row["url"] and row["url"] not in page_urls and len(page_urls) < P["pages"]:
                     page_urls.append(row["url"])
-            snippets = "\n".join(f"- {r['title']}: {r['snippet'][:300]} ({r['url']})" for r in res[:6])
+                if row.get("content"):
+                    contents.setdefault(row["url"], row["content"])
+            engines = sorted({e for r in res for e in r.get("engines", [])})
+            snippets = "\n".join(
+                f"- {r['title']}: {r['snippet'][:300]} ({r['url']})" + (f" [{', '.join(r['engines'])}]" if r.get("engines") else "")
+                for r in res[:10])
             if snippets:
-                blocks.append(_block(len(blocks) + 1, f"SEARCH RESULTS for: {q}", snippets))
+                blocks.append(_block(len(blocks) + 1, f"SEARCH RESULTS ({', '.join(engines) or 'web'}) for: {q}", snippets))
         if domain == "product":
             for src in ("hn", "reddit"):
                 try:
@@ -583,12 +733,7 @@ async def build_evidence(
                 except Exception as e:
                     notes.append(f"{src}: {e}")
 
-    pages = await asyncio.gather(*[fetch_page(u, 3500) for u in page_urls], return_exceptions=True)
-    for u, p in zip(page_urls, pages):
-        if isinstance(p, Exception):
-            notes.append(f"{u}: {p}")
-        elif p:
-            blocks.append(_block(len(blocks) + 1, f"PAGE {u}", p))
+    blocks += await _page_blocks(page_urls, contents, P["page_chars"], len(blocks) + 1, notes)
 
     pack = "\n\n".join(blocks)
     if notes:
@@ -598,16 +743,87 @@ async def build_evidence(
     return pack
 
 
-async def quick_evidence(subquestion: str, max_chars: int | None = None) -> str:
-    """Small per sub question pack used by swarm workers."""
-    max_chars = max_chars or env_int("COUNCIL_SWARM_EVIDENCE_CHARS", 6000)
-    res = await web_search(subquestion, 4)
+async def _page_blocks(urls: list[str], contents: dict[str, str], chars: int, start: int, notes: list[str],
+                       prefix: str = "PAGE") -> list[str]:
+    """Numbered page blocks. Pages a search engine already returned in full
+    (Exa with text) are used as is; the rest are fetched."""
+    to_fetch = [u for u in urls if u not in contents]
+    fetched = await asyncio.gather(*[fetch_page(u, chars) for u in to_fetch], return_exceptions=True)
+    got = dict(zip(to_fetch, fetched))
+    out = []
+    for u in urls:
+        text = contents.get(u)
+        if text is None:
+            p = got.get(u)
+            if isinstance(p, Exception):
+                notes.append(f"{u}: {p}")
+                continue
+            text = p
+        if text:
+            out.append(_block(start + len(out), f"{prefix} {u}", text[:chars], cap=chars + 200))
+    return out
+
+
+def evidence_urls(evidence: str) -> set[str]:
+    return set(re.findall(r"https?://[^\s)\]]+", evidence or ""))
+
+
+def last_block_index(evidence: str) -> int:
+    nums = [int(x) for x in re.findall(r"^\[S(\d+)\]", evidence or "", re.M)]
+    return max(nums, default=0)
+
+
+async def followup_evidence(queries: list[str], start: int, depth: str | None = "deep",
+                            exclude: set[str] | None = None) -> str:
+    """A second research pass on what the seats said they could not verify.
+    Blocks are numbered from start, so citations stay unique."""
+    P = profile(depth)
+    deep = depth_key(depth) == "deep"
+    exclude = set(exclude or ())
+    notes: list[str] = []
+    blocks: list[str] = []
+    results = await asyncio.gather(
+        *[web_search(q, P["per_engine"], P["page_chars"] if deep else 0) for q in queries], return_exceptions=True)
+    page_urls: list[str] = []
+    contents: dict[str, str] = {}
+    for q, res in zip(queries, results):
+        if isinstance(res, Exception):
+            notes.append(f"follow-up search '{q}': {res}")
+            continue
+        fresh = [r for r in res if r.get("url") and r["url"] not in exclude]
+        for row in fresh[:2]:
+            if row["url"] not in page_urls and len(page_urls) < max(2, P["pages"] // 2):
+                page_urls.append(row["url"])
+            if row.get("content"):
+                contents.setdefault(row["url"], row["content"])
+        lines = "\n".join(f"- {r['title']}: {r['snippet'][:300]} ({r['url']})" + (f" [{', '.join(r.get('engines', []))}]" if r.get("engines") else "")
+                          for r in fresh[:8])
+        if lines:
+            blocks.append(_block(start + len(blocks), f"FOLLOW-UP SEARCH for gap: {q}", lines))
+    blocks += await _page_blocks(page_urls, contents, P["page_chars"], start + len(blocks), notes, "FOLLOW-UP PAGE")
+    text = "\n\n".join(blocks)
+    if notes:
+        text += "\n\nFOLLOW-UP NOTES (things that failed):\n" + "\n".join(f"- {n}" for n in notes)
+    return text[: P["pack"] // 2]
+
+
+async def quick_evidence(subquestion: str, max_chars: int | None = None, depth: str | None = None) -> str:
+    """The per sub question pack used by swarm workers. Every configured search
+    engine is asked; the depth sets results, pages and size."""
+    P = profile(depth)
+    deep = depth_key(depth) == "deep"
+    max_chars = max_chars or P["w_pack"]
+    res = await web_search(subquestion, P["w_results"], P["w_page_chars"] if deep else 0)
     blocks = []
-    for i, r in enumerate(res, 1):
-        blocks.append(f"[S{i}] {r['title']} ({r['url']}): {r['snippet'][:300]}")
-    top = [r["url"] for r in res if r["url"]][:2]
-    pages = await asyncio.gather(*[fetch_page(u, 2000) for u in top], return_exceptions=True)
-    for u, p in zip(top, pages):
-        if not isinstance(p, Exception) and p:
-            blocks.append(f"PAGE {u}\n{p}")
+    for i, r in enumerate(res[: P["w_results"] * 2], 1):
+        tag = f" [{', '.join(r['engines'])}]" if r.get("engines") else ""
+        blocks.append(f"[S{i}] {r['title']} ({r['url']}){tag}: {r['snippet'][:300]}")
+    top = [r for r in res if r.get("url")][: P["w_pages"]]
+    contents = {r["url"]: r["content"] for r in top if r.get("content")}
+    to_fetch = [r["url"] for r in top if r["url"] not in contents]
+    pages = await asyncio.gather(*[fetch_page(u, P["w_page_chars"]) for u in to_fetch], return_exceptions=True)
+    contents.update({u: p for u, p in zip(to_fetch, pages) if not isinstance(p, Exception) and p})
+    for r in top:
+        if contents.get(r["url"]):
+            blocks.append(f"PAGE {r['url']}\n{contents[r['url']][: P['w_page_chars']]}")
     return "\n\n".join(blocks)[:max_chars]

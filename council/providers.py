@@ -294,6 +294,8 @@ async def _mock(seat: Seat, system: str, prompt: str) -> str:
     text = f"[{seat.label}] mock answer. Prompt started with: {head}"
     if env("COUNCIL_MOCK_RICH") == "1":
         text = _mock_rich(seat, system, prompt)
+    if "GAPS:" in system and "GAPS:" not in text:
+        text += f"\nGAPS: independent data on {seat.model} market share; customer churn figures"
     if "CONFIDENCE:" in system and "CONFIDENCE:" not in text:
         text += f"\nCONFIDENCE: {5 + sum(map(ord, seat.model)) % 5}/10"
     return text

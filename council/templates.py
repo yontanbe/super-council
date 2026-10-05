@@ -434,14 +434,15 @@ def get(key: str) -> Template | None:
     return TEMPLATES.get(k) or BY_COMMAND.get(k)
 
 
-async def evidence_for(t: Template, inputs: dict, research: bool | None = None) -> str:
+async def evidence_for(t: Template, inputs: dict, research: bool | None = None, depth: str = "") -> str:
     """The evidence pack for a template run. Searches use the template's own
     query (never raw personal details), plus its ticker and link fields."""
     from . import scrapers
 
     research = t.research_default if research is None else research
     return await scrapers.build_evidence(
-        t.evidence_domain, t.search_query(inputs), t.tickers(inputs), t.urls(inputs), research=research, news=t.news
+        t.evidence_domain, t.search_query(inputs), t.tickers(inputs), t.urls(inputs), research=research, news=t.news,
+        depth=depth,
     )
 
 
@@ -453,9 +454,9 @@ def worker_research(t: Template, research: bool) -> bool:
 
 async def run(t: Template, inputs: dict, mode: str = "", rounds: int = 0, workers: int = 6,
               research: bool | None = None, review: bool = True, cross_exam: bool = True,
-              log=None, detail: str = "auto") -> str:
+              log=None, detail: str = "auto", depth: str = "") -> str:
     """Run a template end to end and return the transcript (MCP and CLI)."""
-    from . import engine
+    from . import engine, scrapers
 
     missing = t.missing(inputs)
     if missing:
@@ -464,12 +465,15 @@ async def run(t: Template, inputs: dict, mode: str = "", rounds: int = 0, worker
     rounds = rounds or t.default_rounds
     research = t.research_default if research is None else research
     q = t.question(inputs)
+    dk = "deep" if mode == "deep" else scrapers.depth_key(depth)
     if mode == "swarm":
-        ev = await evidence_for(t, inputs, False) if (t.tickers(inputs) or t.urls(inputs)) else ""
-        return await engine.swarm(q, t.key, workers, ev, worker_research(t, research), review, True, log, detail)
-    ev = await evidence_for(t, inputs, research)
+        ev = await evidence_for(t, inputs, False, dk) if (t.tickers(inputs) or t.urls(inputs)) else ""
+        return await engine.swarm(q, t.key, workers, ev, worker_research(t, research), review, True, log, detail, dk)
+    ev = await evidence_for(t, inputs, research, dk)
     if mode == "deep":
-        return await engine.deep(q, t.key, workers, rounds, ev, worker_research(t, research), review, cross_exam, log, detail)
+        return await engine.deep(q, t.key, workers, rounds, ev, worker_research(t, research), review, cross_exam,
+                                 log, detail, dk)
     if mode == "research":
         return ev or "No evidence gathered."
-    return await engine.debate(q, t.key, rounds, ev, True, log, cross_exam, detail)
+    return await engine.debate(q, t.key, rounds, ev, True, log, cross_exam, detail, dk,
+                               followup=worker_research(t, research) and dk == "deep")

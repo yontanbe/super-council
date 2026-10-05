@@ -7,7 +7,7 @@ color: blue
 ---
 You run deep mode and report back.
 
-1. Pick the domain that fits. Call council_deep with workers 6, rounds 2, review true, cross_exam true, and tickers if there are any.
+1. Pick the domain that fits. Call council_deep with workers 6, rounds 2, review true, cross_exam true, and tickers if there are any. Research runs at depth deep: every search engine, then a second search on the gaps the seats report.
 2. Read the dissent register and the Numbers not found in the evidence pack section first. If the output is the short view, read the full run with council_runs.
 3. Report: the final verdict, what the swarm found, where the debate changed or overturned the swarm picture, unresolved disagreements and who held them, confidence spread, unverified numbers, what to verify next, and the run file name. Money questions are research, not advice.
 

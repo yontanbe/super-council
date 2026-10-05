@@ -7,6 +7,7 @@ This repo is a multi-model research council. It runs as an MCP server named supe
 - council_debate: depth. Every seat answers alone, cross examines a neighbour (cross_exam), then reads the others and revises. Domains: general, stock, longterm, product.
 - council_swarm: breadth. The planner splits the question into sub questions, many workers research them in parallel, optional red team review.
 - council_deep: a swarm first, then a debate that uses the swarm findings as evidence. The most thorough and the most expensive.
+- Research: every search asks all configured engines at once (DuckDuckGo, Exa, Tavily, Composio) and merges the results with engine tags. council_debate, council_swarm, council_template and council_research take depth quick, standard or deep (default COUNCIL_RESEARCH_DEPTH). Use depth deep for questions that need long, thorough research. At deep, the debate runs a second search on the GAPS the seats report after round 1. council_deep always researches deep.
 - council_research: only the evidence pack (search, pages, stock snapshots, SEC EDGAR, Google News, communities). No models are called.
 - council_runs: list saved runs, or read one run or one section of it.
 - council_status: the roster per domain, which seats are active and why one was skipped, which scrapers are on. No model is called.
@@ -54,7 +55,7 @@ Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses th
 - council/engine.py: debate, cross examination, swarm, deep, doctor
 - council/providers.py: one adapter layer for every provider, redact(), ping()
 - council/config.py: .env loading, seats, per domain rosters
-- council/scrapers.py: search chain, pages, stocks, news, communities, Apify, Composio, evidence packs
+- council/scrapers.py: search fan out and merge, research depth profiles, follow-up research, pages, stocks, news, communities, Apify, Composio, evidence packs
 - council/edgar.py: SEC EDGAR filings and annual figures
 - council/runs.py: saving, listing and reading runs
 - council/templates.py: the five templates (fields, question builder, roles, verdict sections, evidence plan, privacy rules)

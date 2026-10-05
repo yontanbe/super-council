@@ -55,7 +55,7 @@ const S = {
     tplInputs: store.get("council-tpl-inputs", {}), tplOpts: {}, preview: {}, models: {}, bootSeen: false },
   hist: store.get("council-history", []),
 };
-const F = Object.assign({ mode: "debate", domain: "general", question: "", tickers: "", urls: "", rounds: 2, workers: 8, cross_exam: true, review: true, research: true },
+const F = Object.assign({ mode: "debate", domain: "general", question: "", tickers: "", urls: "", rounds: 2, workers: 8, cross_exam: true, review: true, research: true, depth: "" },
   store.get("council-form", {}));
 const saveForm = () => store.set("council-form", F);
 const saveInputs = () => store.set("council-tpl-inputs", S.ui.tplInputs);
@@ -107,6 +107,14 @@ function reduce(job, ev) {
       break;
     }
     case "evidence": m.evidence = ev; m.evidenceState = "done"; break;
+    case "evidence_add": {
+      const add = ev.blocks.map((b) => ({ ...b, followup: true }));
+      if (!m.evidence) m.evidence = { chars: 0, blocks: [], notes: "" };
+      m.evidence = { ...m.evidence, chars: m.evidence.chars + ev.chars, blocks: [...m.evidence.blocks, ...add],
+        notes: [m.evidence.notes, ev.notes].filter(Boolean).join("\n") };
+      m.followupQueries = ev.queries || [];
+      break;
+    }
     case "plan": { const s = stageOf(m); s.plan = ev.subqs; for (const p of ev.subqs) if (s.seats[p.seat]) { s.seats[p.seat].tasks++; s.seats[p.seat].state = "thinking"; } break; }
     case "turn": {
       const s = stageOf(m), t = ev.turn, seat = s.seats[t.seat];
@@ -171,7 +179,7 @@ const running = () => [...S.jobs.values()].filter((j) => j.status === "running")
 function renderTop() {
   const st = S.status, g = st?.rosters?.general;
   const chair = g?.chair?.seat || "first working seat";
-  const search = (st?.search || []).filter((x) => x.ready).map((x) => x.name).join(" › ") || "none";
+  const search = (st?.search || []).filter((x) => x.ready).map((x) => x.name).join(st?.defaults?.search_mode === "first" ? " › " : " + ") || "none";
   const run = running().length;
   $("top").innerHTML = `
     <button class="menu" data-act="menu" aria-label="menu">≡</button>
@@ -238,8 +246,10 @@ function bootLines() {
   for (const [why, list] of Object.entries(reasons)) L.push(["warn", `${list.length} skipped           ${why}`]);
   for (const d of ["stock", "longterm", "product"]) if (st.rosters[d].sources.seats !== g.sources.seats) L.push(["ok", `roster ${d.padEnd(12)} ${st.rosters[d].seats.filter((s) => s.ready).length}/${st.rosters[d].seats.length} seats (own list)`]);
   L.push([g.chair ? (g.chair.ready ? "ok" : "warn") : "ok", `chair               ${g.chair ? g.chair.seat + (g.chair.ready ? "" : " (not ready)") : "first working seat"}`]);
-  const chain = st.search.map((x) => x.name + (x.ready ? "" : "?")).join(" › ");
-  L.push(["ok", `search chain        ${chain}`]);
+  const chain = st.search.map((x) => x.name + (x.ready ? "" : "?")).join(st.defaults.search_mode === "all" ? " + " : " › ");
+  const all = st.defaults.search_mode === "all";
+  L.push(["ok", `search engines      ${chain} ${all ? "(all at once, merged)" : "(first that answers)"}`]);
+  L.push(["ok", `research depth      ${st.defaults.depth} (quick · standard · deep)`]);
   L.push([st.scrapers.edgar ? (st.scrapers.edgar_agent ? "ok" : "warn") : "warn", `sec edgar           ${st.scrapers.edgar ? "on" : "off"}${st.scrapers.edgar_agent ? "" : " (set EDGAR_USER_AGENT)"}`]);
   L.push(["ok", `google news         ${st.scrapers.news ? "on" : "off"}`]);
   L.push(["ok", `cross examination   ${st.defaults.cross_exam ? "on by default" : "per run"}`]);
@@ -295,8 +305,23 @@ function estimate(mode, domain, rounds, workers, cross, review) {
 const chipsHtml = (act, options, cur, extra = "") => `<div class="chips">${options.map(([v, label]) => `<button class="chip ${cur === v ? "on" : ""}" data-act="${act}" data-v="${esc(v)}" ${extra}>${esc(label)}</button>`).join("")}</div>`;
 const num = (act, value, min, max) => `<span class="num"><button data-act="${act}" data-d="-1" ${value <= min ? "disabled" : ""}>−</button><output>${value}</output><button data-act="${act}" data-d="1" ${value >= max ? "disabled" : ""}>+</button></span>`;
 const tog = (key, on, label, sub, scope) => `<label class="tog"><input type="checkbox" data-opt="${key}" data-scope="${scope}" ${on ? "checked" : ""}><span class="b"></span><span>${label} <small>${sub}</small></span></label>`;
+const DEPTH_DESC = {
+  quick: "1 query, a few pages. fast and cheap",
+  standard: "up to 4 queries from different angles, 8 pages",
+  deep: "up to 8 queries, 16 pages, full page text from Exa, then a second search on the gaps the seats report",
+};
+const depthOf = (O) => (O.mode === "deep" ? "deep" : O.depth || S.status?.defaults?.depth || "standard");
+function researchLine(O) {
+  if (!O.research) return `<span class="dim">research off</span>`;
+  const d = depthOf(O), D = S.status?.depths?.[d];
+  const engines = (S.status?.search || []).filter((x) => x.ready).map((x) => x.name);
+  const all = (S.status?.defaults?.search_mode || "all") === "all";
+  const n = all ? engines.length : 1;
+  return `<span class="dim">research ≈ <b class="hi">${D ? D.queries : "?"}</b> queries × <b class="hi">${n}</b> engine${n === 1 ? "" : "s"}${engines.length ? ` (<span class="cyan">${esc(all ? engines.join(" + ") : engines[0])}</span>)` : ""}, ${D ? D.pages : "?"} pages${d === "deep" && O.mode !== "swarm" ? " + gap search" : ""}</span>`;
+}
 function runOptions(O, scope, domain) {
   const est = estimate(O.mode, domain, O.rounds, O.workers, O.cross_exam, O.review);
+  const d = depthOf(O);
   return `
     <div class="field"><label>--mode</label>${chipsHtml("optmode", Object.keys(MODES).map((k) => [k, k]), O.mode, `data-scope="${scope}"`)}</div>
     <div class="dim" style="margin:-2px 0 6px 182px;font-size:12px">${esc(MODES[O.mode].desc)}</div>
@@ -307,15 +332,18 @@ function runOptions(O, scope, domain) {
       ${O.mode === "swarm" || O.mode === "deep" ? tog("review", O.review, "--red-team", "another seat attacks every report", scope) : ""}
       ${tog("research", O.research, "--research", "search, pages, data and news before the models start", scope)}
     </div></div>
+    ${O.research ? `<div class="field"><label>--depth</label><div>${O.mode === "deep" ? '<span class="tag amber">deep</span> <span class="dim">deep mode always researches deep</span>'
+      : chipsHtml("optdepth", [["quick", "quick"], ["standard", "standard"], ["deep", "deep"]], d, `data-scope="${scope}"`)}
+      <div class="dim" style="font-size:12px;margin-top:4px">${esc(DEPTH_DESC[d])}</div></div></div>` : ""}
     <div class="row" style="margin-top:12px"><button class="btn go" data-act="run" data-scope="${scope}">⏎ CONVENE THE COUNCIL <span class="kb">ctrl+enter</span></button><span class="sp"></span>
-      ${O.mode !== "research" ? `<span class="dim">≈ <b class="hi">${est}</b> model calls</span>` : `<span class="dim">no model calls</span>`}</div>`;
+      <span style="display:grid;justify-items:end;gap:2px">${O.mode !== "research" ? `<span class="dim">≈ <b class="hi">${est}</b> model calls</span>` : `<span class="dim">no model calls</span>`}${researchLine(O)}</span></div>`;
 }
 
 // ------------------------------------------------------------------ templates
 function tplState(key) {
   const t = S.tpl[key];
   if (!S.ui.tplInputs[key]) S.ui.tplInputs[key] = Object.fromEntries(t.fields.map((f) => [f.key, f.default || (f.kind === "select" && f.required ? f.options[0] : "")]));
-  if (!S.ui.tplOpts[key]) S.ui.tplOpts[key] = { mode: t.default_mode, rounds: t.default_rounds, workers: 6, cross_exam: true, review: true, research: t.research_default };
+  if (!S.ui.tplOpts[key]) S.ui.tplOpts[key] = { mode: t.default_mode, rounds: t.default_rounds, workers: 6, cross_exam: true, review: true, research: t.research_default, depth: "" };
   return [t, S.ui.tplInputs[key], S.ui.tplOpts[key]];
 }
 const flag = (k) => "--" + k.replace(/_/g, "-");
@@ -338,6 +366,7 @@ function cmdPreview(t, I, O) {
   if (O.cross_exam && O.mode !== "swarm" && O.mode !== "research") tail.push(`<span class="f">--cross-exam</span>`);
   if (O.review && (O.mode === "swarm" || O.mode === "deep")) tail.push(`<span class="f">--red-team</span>`);
   tail.push(`<span class="f">--research</span> ${O.research ? "on" : "off"}`);
+  if (O.research) tail.push(`<span class="f">--depth</span> ${depthOf(O)}`);
   lines.push("    " + tail.join(" "));
   return lines.join("\n");
 }
@@ -415,10 +444,10 @@ async function runScope(scope) {
     let job;
     if (scope.startsWith("tpl:")) {
       const key = scope.slice(4), [, I, O] = tplState(key);
-      job = await startJob({ mode: O.mode, template: key, inputs: I, rounds: O.rounds, workers: O.workers, cross_exam: O.cross_exam, review: O.review, research: O.research });
+      job = await startJob({ mode: O.mode, template: key, inputs: I, rounds: O.rounds, workers: O.workers, cross_exam: O.cross_exam, review: O.review, research: O.research, depth: depthOf(O) });
     } else {
       if (!F.question.trim()) { toast("the question is empty", true); $("q")?.focus(); return; }
-      const p = { mode: F.mode, question: F.question.trim(), domain: F.domain, research: F.research, urls: F.urls, rounds: F.rounds, cross_exam: F.cross_exam, workers: F.workers, review: F.review };
+      const p = { mode: F.mode, question: F.question.trim(), domain: F.domain, research: F.research, urls: F.urls, rounds: F.rounds, cross_exam: F.cross_exam, workers: F.workers, review: F.review, depth: depthOf(F) };
       if (F.domain === "stock" || F.domain === "longterm") p.tickers = F.tickers;
       job = await startJob(p);
     }
@@ -432,6 +461,7 @@ function stepsFor(job) {
   const deb = (pre, st) => {
     steps.push([`${pre}round:1`, "round 1"]);
     if (st?.roster?.cross_exam ?? p.cross_exam !== false) steps.push([`${pre}cross_exam`, "x-exam"]);
+    if (st?.roster ? st.roster.followup : (k === "deep" || p.depth === "deep") && p.research !== false && +(p.rounds || 2) > 1) steps.push([`${pre}research2`, "gap search"]);
     for (let r = 2; r <= +(p.rounds || 2); r++) steps.push([`${pre}round:${r}`, `round ${r}`]);
     steps.push([`${pre}chair`, "chair"]);
   };
@@ -513,7 +543,7 @@ function evidenceView(ev, state) {
   const blocks = ev.blocks.filter((b) => !f || (b.title + " " + b.body).toLowerCase().includes(f));
   return `<div class="row" style="margin:6px 0 10px"><span class="amber">grep ›</span><input class="inp" id="evf" style="max-width:320px" value="${esc(S.ui.evFilter)}" placeholder="filter sources"><span class="dim">${ev.blocks.length} sources · ${(ev.chars / 1000).toFixed(1)}K chars</span></div>
     ${ev.notes ? `<div class="box bad"><span class="t">scraper notes · things that failed</span><pre class="code dim2">${esc(ev.notes)}</pre></div>` : ""}
-    <div class="ev">${blocks.map((b) => `<details id="ev-${esc(b.id)}" data-tog="ev-${esc(b.id)}" ${S.ui.open.has("ev-" + b.id) ? "open" : ""}><summary><span class="id">[${esc(b.id)}]</span><span class="ell hi">${esc(b.title)}</span><span class="sz">${(b.body.length / 1000).toFixed(1)}K</span></summary><pre>${esc(b.body)}</pre></details>`).join("")}</div>`;
+    <div class="ev">${blocks.map((b) => `<details id="ev-${esc(b.id)}" data-tog="ev-${esc(b.id)}" ${S.ui.open.has("ev-" + b.id) ? "open" : ""}><summary><span class="id">[${esc(b.id)}]</span><span class="ell hi">${b.followup ? '<span class="tag amber" style="margin-right:6px">gap search</span>' : ""}${esc(b.title)}</span><span class="sz">${(b.body.length / 1000).toFixed(1)}K</span></summary><pre>${esc(b.body)}</pre></details>`).join("")}</div>`;
 }
 function logView(m) {
   if (!m.logs.length) return `<div class="empty">log is empty</div>`;
@@ -703,7 +733,7 @@ function viewDoctor() {
 const COMMANDS = [
   ["help", "", "commands, hotkeys and agents", () => go("#/help")],
   ["home", "", "the start screen", () => go("#/")],
-  ["debate", "<question>", "debate with cross examination (flags: --domain stock --tickers NVDA)", (a) => free("debate", a)],
+  ["debate", "<question>", "debate with cross examination (flags: --domain stock --tickers NVDA --depth deep)", (a) => free("debate", a)],
   ["swarm", "<question>", "many workers in parallel, red team review", (a) => free("swarm", a)],
   ["deep", "<question>", "swarm, then a full debate on the findings", (a) => free("deep", a)],
   ["research", "<question>", "evidence pack only, no models", (a) => free("research", a)],
@@ -748,7 +778,7 @@ async function free(mode, arg) {
   const domain = { stocks: "stock", invest: "longterm", investing: "longterm", idea: "product" }[f.domain] || f.domain || "general";
   if (!q) { F.mode = mode; if (DOMAINS[domain]) F.domain = domain; saveForm(); go("#/new"); return; }
   try {
-    const job = await startJob({ mode, question: q, domain: DOMAINS[domain] ? domain : "general", tickers: f.tickers || "", urls: f.urls || "", rounds: +(f.rounds || 2), workers: +(f.workers || 8), cross_exam: f.cross_exam !== "false", review: true, research: f.research !== "off" });
+    const job = await startJob({ mode, question: q, domain: DOMAINS[domain] ? domain : "general", tickers: f.tickers || "", urls: f.urls || "", rounds: +(f.rounds || 2), workers: +(f.workers || 8), cross_exam: f.cross_exam !== "false", review: true, research: f.research !== "off", depth: mode === "deep" ? "deep" : f.depth || "" });
     go(`#/live/${job.id}`);
   } catch (e) { toast(e.message, true); }
 }
@@ -814,6 +844,7 @@ const ACT = {
   setmode(el) { F.mode = el.dataset.v; saveForm(); go("#/new"); },
   domain(el) { F.domain = el.dataset.v; saveForm(); viewNew(); },
   optmode(el) { optsFor(el.dataset.scope).mode = el.dataset.v; rerenderScope(el.dataset.scope); },
+  optdepth(el) { optsFor(el.dataset.scope).depth = el.dataset.v; rerenderScope(el.dataset.scope); },
   optnum(el) { const O = optsFor(el.dataset.scope), k = el.dataset.k, lim = k === "rounds" ? [1, 4] : [2, 24]; O[k] = Math.max(lim[0], Math.min(lim[1], O[k] + +el.dataset.d)); rerenderScope(el.dataset.scope); },
   fchip(el) { const key = route().arg; tplState(key)[1][el.dataset.k] = el.dataset.v; saveInputs(); viewTemplate(key); },
   run(el) { runScope(el.dataset.scope); },
