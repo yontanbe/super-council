@@ -28,7 +28,7 @@ Subagents in .claude/agents each drive the council in one way: council-researche
 
 ## Web UI
 
-bash scripts/ui.sh (or /ui) starts a terminal style console on http://127.0.0.1:8765. It has a command line (plain text runs a debate, / commands with autocomplete), forms for the five templates with a live command and prompt preview, and a live view of every mode: the seats table, transcript, cross examination, confidence, swarm board, evidence and log. It also has run history, a roster and keys editor, and a health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
+bash scripts/ui.sh (or /ui) starts the web UI on http://127.0.0.1:8765. The main page is a chat in the style of ChatGPT and Claude. A model picker sits at the top: one model gives a direct streaming chat, several models give a council run (debate, swarm or deep) with exactly those seats. Conversations are saved in chats/ (gitignored). The terminal style console is at /console. It has a command line (plain text runs a debate, / commands with autocomplete), forms for the five templates with a live command and prompt preview, and a live view of every mode: the seats table, transcript, cross examination, confidence, swarm board, evidence and log. It also has run history, a roster and keys editor, and a health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
 
 ## Rules
 
@@ -59,7 +59,9 @@ Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses th
 - council/edgar.py: SEC EDGAR filings and annual figures
 - council/runs.py: saving, listing and reading runs
 - council/templates.py: the five templates (fields, question builder, roles, verdict sections, evidence plan, privacy rules)
-- council/web.py: web UI server (JSON API, live events over SSE, .env editing with secrets write only)
+- council/web.py: web UI server (JSON API, live events over SSE, chat jobs, conversations, .env editing with secrets write only)
+- council/chats.py: saved chat conversations; council/catalog.py: the model catalog behind the picker
+- ui/chat/: the chat page (index.html, chat.js, chat.css, i18n.js)
 - ui/: the console (index.html, app.js, md.js safe markdown renderer, banner.js, styles.css), no build step
 - .claude/agents: council subagents; .claude/commands: slash commands
 - council/roles.py: role presets per domain

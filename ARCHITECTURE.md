@@ -82,6 +82,19 @@ council/templates.py defines five briefs: idea, position, personal, viral and ai
 
 engine.resolve(domain) accepts a template key, so debate_run, swarm_run and deep_run work unchanged. Runs are saved under the template key, and the run header keeps only the first line of the built question.
 
+## Chat page
+
+`/` serves ui/chat/, a chat in the style of ChatGPT and Claude. `/console` serves the terminal style console.
+
+- **One model picked.** `POST /api/run {mode: "chat", seat, message, search}` starts a chat job:
+  - It loads the conversation history from council/chats.py.
+  - It can add a quick evidence pack.
+  - It calls `providers.stream()`, which streams OpenAI compatible SSE, Anthropic SSE, or `claude -p --output-format stream-json` on the subscription. A `<think>` filter is applied.
+  - The text goes out as `delta` events.
+- **Several models picked.** `POST /api/run {mode: debate|swarm|deep, seats, chair, message}` runs the normal engine with `seats` replacing the configured roster (`engine.roster(..., seats, chair)`). The earlier conversation is appended to the question as context. The verdict is saved into the conversation.
+- **Storage.** Conversations are JSON files in chats/, gitignored, with permission 0600.
+- **Model catalog.** `/api/catalog` returns the rosters plus a curated list, grouped by family, with readable names and whether each key is set.
+
 ## Web UI and agents
 
 ```

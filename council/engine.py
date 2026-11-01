@@ -77,8 +77,17 @@ def _split(seats) -> tuple[list[Seat], list[tuple[Seat, str]]]:
     return active, skipped
 
 
-def roster(domain: str = "general") -> tuple[list[Seat], list[tuple[Seat, str]], Roster]:
-    r = resolve_roster(domain_key(domain))
+def roster(domain: str = "general", seats: list[Seat] | None = None,
+           chair: Seat | None = None) -> tuple[list[Seat], list[tuple[Seat, str]], Roster]:
+    """The seats for a run. seats (picked in the chat UI) replace the domain
+    roster entirely: they are the debaters, swarm workers and reviewers."""
+    if seats:
+        picked = tuple(seats)
+        r = Roster(domain_key(domain), picked, chair, picked, picked,
+                   {"seats": "chosen for this run", "chair": "chosen" if chair else "first chosen seat",
+                    "swarm": "chosen seats", "review": "chosen seats"})
+    else:
+        r = resolve_roster(domain_key(domain))
     active, skipped = _split(r.seats)
     if not active:
         why = "; ".join(f"{s.id}: {p}" for s, p in skipped) or "no seats configured"
@@ -524,6 +533,8 @@ async def debate_run(
     save: bool = True,
     depth: str = "",
     followup: bool = False,
+    seats: list[Seat] | None = None,
+    chair: Seat | None = None,
 ) -> DebateResult:
     """Every seat answers independently, cross examines a neighbour, then reads
     the others and revises. The chair writes the verdict. With followup, the
@@ -532,7 +543,7 @@ async def debate_run(
     rounds = max(1, min(int(rounds), 4))
     if cross_exam is None:
         cross_exam = env_bool("COUNCIL_CROSS_EXAM", False)
-    active, skipped, r = roster(rkey)
+    active, skipped, r = roster(rkey, seats, chair)
     chair = pick_chair(active, r)
     words = env_int("COUNCIL_WORDS", 350)
     await _emit(log, "roster", mode="debate", domain=key, roster_domain=rkey, seats=_seats_json(active), chair=chair.id,
@@ -708,12 +719,14 @@ async def swarm_run(
     log: Log = None,
     save: bool = True,
     depth: str = "",
+    seats: list[Seat] | None = None,
+    chair: Seat | None = None,
 ) -> SwarmResult:
     """Chair splits the question into sub questions, many workers research them
     in parallel across all models, then the chair merges the reports."""
     key, rkey, dom = resolve(domain)
     workers = max(2, min(int(workers), 24))
-    active, skipped, r = roster(rkey)
+    active, skipped, r = roster(rkey, seats, chair)
     chair = pick_chair(active, r)
     pool = worker_roster(r, active)
     critics = review_roster(r, active)
@@ -870,6 +883,8 @@ async def deep_run(
     cross_exam: bool = True,
     log: Log = None,
     depth: str = "deep",
+    seats: list[Seat] | None = None,
+    chair: Seat | None = None,
 ) -> DeepResult:
     """Breadth then depth: a swarm maps the question, then the full council
     debates with the swarm findings added to the evidence pack. When research is
@@ -878,7 +893,8 @@ async def deep_run(
     if log:
         await log("deep mode, phase 1 of 2: swarm")
     await _emit(log, "stage", name="swarm")
-    sw = await swarm_run(question, key, workers, evidence, research, review, True, log, save=False, depth=depth)
+    sw = await swarm_run(question, key, workers, evidence, research, review, True, log, save=False, depth=depth,
+                         seats=seats, chair=chair)
     await _emit(log, "swarm_done", synthesis=sw.synthesis, unverified=sw.unverified)
     cap = env_int("COUNCIL_DEEP_REPORT_CHARS", 800)
     findings = "\n\n".join(
@@ -895,7 +911,7 @@ async def deep_run(
         await log("deep mode, phase 2 of 2: debate")
     await _emit(log, "stage", name="debate")
     db = await debate_run(question, key, rounds, evidence2, True, log, cross_exam, save=False, depth=depth,
-                          followup=research)
+                          followup=research, seats=seats, chair=chair)
 
     swarm_part = "\n\n".join([
         f"# Super Council deep run: {dom.title}",

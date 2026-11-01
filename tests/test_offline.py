@@ -29,6 +29,7 @@ from council.config import DEFAULT_SEATS, parse_seats, resolve_roster  # noqa: E
 from council.providers import compat_info, credential_problem, redact  # noqa: E402
 
 config.RUNS_DIR = Path(tempfile.mkdtemp(prefix="council-runs-"))
+config.CHATS_DIR = Path(tempfile.mkdtemp(prefix="council-chats-"))
 logging.disable(logging.INFO)  # keep test output to ok lines
 
 
@@ -361,7 +362,7 @@ def test_web_guard():
         assert c.post("/api/run", json={"mode": "doctor"}).status_code == 403  # no X-Council header
         assert c.get("/api/status", headers={"Host": "evil.example"}).status_code == 403
         assert c.get("/api/status", headers={"Origin": "https://evil.example"}).status_code == 403
-        assert c.get("/").status_code == 200 and "app.js" in c.get("/").text
+        assert c.get("/").status_code == 200 and "app.js" in c.get("/console").text
 
 
 def test_web_debate_job():
@@ -673,6 +674,115 @@ async def test_personal_template_never_runs_followup():
     assert "FOLLOW-UP" not in out
     name = next(r["name"] for r in runs.list_runs(100) if r.get("domain") == "personal")
     assert "FOLLOW-UP" not in runs.read_run(name, "", 10**7)
+
+
+# ------------------------------------------------------------------ chat page
+
+def test_think_filter_across_chunks():
+    from council.providers import _ThinkFilter
+
+    f = _ThinkFilter()
+    out = "".join(f.feed(c) for c in ["Hel", "lo <thi", "nk>hidden", " more</th", "ink> world", " a <", "b> c"]) + f.flush()
+    assert out == "Hello  world a <b> c", out
+
+
+async def test_stream_mock_and_cli_parser():
+    from council.providers import _cli_text, _flat_prompt, stream
+
+    chunks = [c async for c in stream(config.Seat("mock", "alpha"), "", [{"role": "user", "content": "Is tea healthy?"}])]
+    assert len(chunks) > 3 and "".join(chunks) == "[mock/alpha] mock reply to: Is tea healthy?"
+    ev = {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hi"}}}
+    assert _cli_text(ev) == ("Hi", "") and _cli_text({"type": "result", "result": "Hi"}) == ("", "Hi")
+    flat = _flat_prompt("SYS", [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+                                {"role": "user", "content": "c"}])
+    assert flat.startswith("SYS") and "Assistant: b" in flat and flat.endswith("User: c")
+
+
+async def test_debate_with_chosen_seats():
+    res = await engine.debate_run("Pick?", "general", 1, "", True, None, False, save=False,
+                                  seats=[config.Seat("mock", "x1"), config.Seat("mock", "x2")])
+    labels = {t.seat.label for t in res.rounds[0]}
+    assert labels == {"mock/x1", "mock/x2"}, labels  # COUNCIL_SEATS (alpha, beta...) is ignored
+
+
+def test_catalog_names_and_groups():
+    from council import catalog
+
+    name = lambda sid: catalog.display_name(parse_seats(sid)[0])
+    assert name("openrouter:openai/gpt-5.5") == "GPT-5.5" and name("openrouter:z-ai/glm-5.1") == "GLM-5.1"
+    assert name("claude_cli:sonnet") == "Claude Sonnet" and name("openrouter:moonshotai/kimi-k2.6") == "Kimi K2.6"
+    assert name("openrouter:deepseek/deepseek-v4-pro") == "DeepSeek V4 Pro"
+    c = catalog.catalog()
+    fams = [g["family"] for g in c["groups"]]
+    assert fams.index("claude") < fams.index("openai") < fams.index("kimi")
+    assert any(m["id"] == "mock:alpha" for m in c["models"]) and c["presets"][0]["key"] == "council"
+
+
+def test_chats_store_and_history():
+    from council import chats
+
+    conv = chats.new(["mock:a"])
+    chats.add_message(conv["id"], {"role": "user", "content": "First question here\nmore"})
+    chats.add_message(conv["id"], {"role": "assistant", "kind": "council", "content": "Verdict text"})
+    chats.add_message(conv["id"], {"role": "assistant", "kind": "chat", "content": "", "status": "running"})
+    c = chats.load(conv["id"])
+    assert c["title"] == "First question here"
+    h = chats.history(c)
+    assert [t["role"] for t in h] == ["user", "assistant"] and h[1]["content"].startswith("(Council verdict)")
+    assert "EARLIER IN THIS CONVERSATION" in chats.context_block(c)
+    for bad in ("../x", "ABC", "12345678901z"):
+        try:
+            chats.load(bad)
+            raise AssertionError("bad id accepted")
+        except ValueError:
+            pass
+    assert chats.delete(conv["id"]) and not chats.delete(conv["id"])
+
+
+def _wait(c, jid):
+    import time
+
+    for _ in range(400):
+        snap = c.get(f"/api/run/{jid}").json()
+        if snap["status"] != "running":
+            return snap
+        time.sleep(0.03)
+    raise AssertionError("job did not finish")
+
+
+def test_web_chat_and_council_in_conversation():
+    h = {"X-Council": "1"}
+    with _env(COUNCIL_MOCK_SEARCH="1", COUNCIL_SEARCH_PROVIDERS="mockweb", COUNCIL_NEWS="0"), _client() as c:
+        assert "app.js" in c.get("/console").text and c.get("/").status_code == 200
+        r = c.post("/api/run", headers=h, json={"mode": "chat", "seat": "mock:alpha", "message": "Is tea healthy?",
+                                                 "search": "quick"})
+        snap = _wait(c, r.json()["id"])
+        kinds = [e["type"] for e in snap["events_list"]]
+        assert snap["status"] == "done" and "evidence" in kinds and "chat_start" in kinds and "delta" in kinds
+        text = "".join(e["text"] for e in snap["events_list"] if e["type"] == "delta")
+        assert text == snap["result"]["text"]
+        cid = snap["params"]["conversation_id"]
+        r2 = c.post("/api/run", headers=h, json={"mode": "debate", "seats": ["mock:beta", "mock:gamma"],
+                                                  "conversation_id": cid, "message": "And coffee?", "rounds": 1,
+                                                  "research": False, "cross_exam": False})
+        snap2 = _wait(c, r2.json()["id"])
+        assert snap2["status"] == "done", snap2
+        assert snap2["params"]["question"].startswith("And coffee?") and "EARLIER IN THIS CONVERSATION" in snap2["params"]["question"]
+        roster = next(e for e in snap2["events_list"] if e["type"] == "roster")
+        assert {s["seat"] for s in roster["seats"]} == {"mock:beta", "mock:gamma"}
+        conv = c.get(f"/api/conversations/{cid}").json()
+        assert [(m["role"], m.get("kind"), m.get("status")) for m in conv["messages"]] == [
+            ("user", None, None), ("assistant", "chat", "done"), ("user", None, None), ("assistant", "council", "done")]
+        assert conv["messages"][1]["content"] == text and conv["messages"][1]["sources"]
+        assert conv["messages"][3]["content"] and conv["messages"][3]["job_id"] == r2.json()["id"]
+        assert c.patch(f"/api/conversations/{cid}", headers=h, json={"title": "Tea"}).json()["title"] == "Tea"
+        assert any(x["id"] == cid for x in c.get("/api/conversations").json())
+        assert c.post("/api/run", headers=h, json={"mode": "debate", "seats": ["evil:x"], "message": "q"}).status_code == 400
+        assert c.post("/api/run", headers=h, json={"mode": "chat", "seat": "mock:a", "message": "q",
+                                                   "conversation_id": "ffffffffffff"}).status_code == 404
+        assert c.delete(f"/api/conversations/{cid}").status_code == 403  # no X-Council header
+        assert c.delete(f"/api/conversations/{cid}", headers=h).json()["ok"] is True
+        assert c.get("/api/catalog").json()["groups"]
 
 
 if __name__ == "__main__":

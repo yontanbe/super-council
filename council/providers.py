@@ -14,7 +14,9 @@ import re
 import shlex
 import shutil
 import tempfile
+import json
 import time
+from typing import AsyncIterator
 
 import httpx
 
@@ -357,6 +359,258 @@ async def ping(seat: Seat, timeout: float = 60) -> tuple[bool, float, str]:
         return True, dt, text.strip().replace("\n", " ")[:60]
     except Exception as e:
         return False, time.monotonic() - t0, redact(str(e))[:200]
+
+
+# ------------------------------------------------------------------ streaming chat
+
+class _ThinkFilter:
+    """Removes <think>...</think> blocks from a stream, even when a tag is
+    split across chunks."""
+
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self.buf = ""
+        self.inside = False
+
+    @staticmethod
+    def _partial_tail(text: str, tag: str) -> int:
+        for k in range(min(len(tag) - 1, len(text)), 0, -1):
+            if tag.startswith(text[-k:]):
+                return k
+        return 0
+
+    def feed(self, chunk: str) -> str:
+        self.buf += chunk
+        out = []
+        while self.buf:
+            if self.inside:
+                i = self.buf.find(self.CLOSE)
+                if i < 0:
+                    keep = self._partial_tail(self.buf, self.CLOSE)
+                    self.buf = self.buf[len(self.buf) - keep:] if keep else ""
+                    break
+                self.buf = self.buf[i + len(self.CLOSE):]
+                self.inside = False
+            else:
+                i = self.buf.find(self.OPEN)
+                if i < 0:
+                    keep = self._partial_tail(self.buf, self.OPEN)
+                    out.append(self.buf[: len(self.buf) - keep])
+                    self.buf = self.buf[len(self.buf) - keep:]
+                    break
+                out.append(self.buf[:i])
+                self.buf = self.buf[i + len(self.OPEN):]
+                self.inside = True
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest = "" if self.inside else self.buf
+        self.buf = ""
+        return rest
+
+
+def _flat_prompt(system: str, messages: list[dict]) -> str:
+    """One prompt for back ends that take a single text (claude CLI, mock)."""
+    parts = [system] if system else []
+    if len(messages) > 1:
+        parts.append("CONVERSATION SO FAR:")
+        for m in messages[:-1]:
+            who = "User" if m.get("role") == "user" else "Assistant"
+            parts.append(f"{who}: {m.get('content', '')}")
+        parts.append("Now answer the user's latest message.")
+    if messages:
+        parts.append(f"User: {messages[-1].get('content', '')}")
+    return "\n\n".join(parts)
+
+
+async def _sse_lines(url: str, headers: dict, payload: dict, timeout: float) -> AsyncIterator[str]:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=30)) as client:
+        try:
+            async with client.stream("POST", url, headers=headers, json=payload) as r:
+                if r.status_code >= 400:
+                    body = (await r.aread()).decode(errors="replace")
+                    raise ProviderError(redact(f"HTTP {r.status_code}: {body[:300]}"))
+                async for line in r.aiter_lines():
+                    if line.startswith("data:"):
+                        yield line[5:].strip()
+        except httpx.HTTPError as e:
+            raise ProviderError(redact(f"network error: {e!r}")) from e
+
+
+async def _stream_openai_compat(seat: Seat, system: str, messages: list[dict], max_tokens: int,
+                                temperature: float, timeout: float) -> AsyncIterator[str]:
+    info = compat_info(seat.provider)
+    if info is None:
+        raise ProviderError(f"unknown provider {seat.provider}")
+    base, key_name = info
+    key = env(key_name) if key_name else ""
+    if key_name and not key and seat.provider != "custom":
+        raise ProviderError(f"{key_name} missing")
+    msgs = ([{"role": "system", "content": system}] if system else []) + list(messages)
+    payload: dict = {"model": seat.model, "messages": msgs, "stream": True}
+    if seat.provider == "openai":
+        payload["max_completion_tokens"] = max_tokens
+    else:
+        payload["max_tokens"] = max_tokens
+        payload["temperature"] = temperature
+    headers = {"Authorization": f"Bearer {key or 'none'}"}
+    if seat.provider == "openrouter":
+        headers["X-Title"] = "Super Council"
+        headers["HTTP-Referer"] = "https://github.com/yontanbe/super-council"
+        order = [x.strip() for x in env("OPENROUTER_PROVIDER_ORDER").split(",") if x.strip()]
+        if order:
+            payload["provider"] = {"order": order}
+    cites: list[str] = []
+    async for data in _sse_lines(base.rstrip("/") + "/chat/completions", headers, payload, timeout):
+        if data == "[DONE]":
+            break
+        try:
+            obj = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj.get("error"), dict):
+            raise ProviderError(redact(str(obj["error"].get("message") or obj["error"])[:300]))
+        cites = _citations(obj) or cites
+        for ch in obj.get("choices") or []:
+            piece = _flatten((ch.get("delta") or {}).get("content"))
+            if piece:
+                yield piece
+    if seat.provider == "perplexity" and cites:
+        yield "\n\nSources: " + ", ".join(cites)
+
+
+async def _stream_anthropic(seat: Seat, system: str, messages: list[dict], max_tokens: int,
+                            timeout: float) -> AsyncIterator[str]:
+    key = env("ANTHROPIC_API_KEY")
+    if not key:
+        raise ProviderError("ANTHROPIC_API_KEY missing")
+    payload: dict = {"model": seat.model, "max_tokens": max_tokens, "messages": list(messages), "stream": True}
+    if system:
+        payload["system"] = system
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    async for data in _sse_lines("https://api.anthropic.com/v1/messages", headers, payload, timeout):
+        try:
+            obj = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if obj.get("type") == "content_block_delta" and (obj.get("delta") or {}).get("type") == "text_delta":
+            yield obj["delta"].get("text", "")
+        elif obj.get("type") == "error":
+            raise ProviderError(redact(str(obj.get("error"))[:300]))
+
+
+def _cli_text(obj: dict) -> tuple[str, str]:
+    """(partial text, final text) from one claude CLI stream-json line."""
+    if obj.get("type") == "stream_event":
+        ev = obj.get("event") or {}
+        d = ev.get("delta") or {}
+        if ev.get("type") == "content_block_delta" and d.get("type") == "text_delta":
+            return d.get("text", ""), ""
+    if obj.get("type") == "result" and isinstance(obj.get("result"), str):
+        return "", obj["result"]
+    return "", ""
+
+
+async def _stream_claude_cli(seat: Seat, system: str, messages: list[dict], timeout: float) -> AsyncIterator[str]:
+    """Stream from the logged in Claude Code CLI (subscription billing). Same
+    safety as _claude_cli: no API key, empty temp dir, COUNCIL_NESTED=1."""
+    exe = shutil.which(env("CLAUDE_BIN", "claude"))
+    if not exe:
+        raise ProviderError("claude CLI not found. Install Claude Code and run claude login")
+    cmd = [exe, "-p", "--model", seat.model, "--output-format", "stream-json", "--include-partial-messages",
+           "--verbose"] + shlex.split(env("CLAUDE_CLI_EXTRA_ARGS"))
+    child_env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    child_env["COUNCIL_NESTED"] = "1"
+    prompt = _flat_prompt(system, messages)
+    got_partial = False
+    final = ""
+    async with _claude_sem():
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, cwd=tmp, env=child_env, limit=2**22)
+            proc.stdin.write(prompt.encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise ProviderError("claude CLI timed out")
+                    line = await asyncio.wait_for(proc.stdout.readline(), left)
+                    if not line:
+                        break
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    part, fin = _cli_text(obj)
+                    if part:
+                        got_partial = True
+                        yield part
+                    if fin:
+                        final = fin
+                await proc.wait()
+            except (asyncio.TimeoutError, asyncio.CancelledError, GeneratorExit):
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                raise
+            if proc.returncode not in (0, None) and not (got_partial or final):
+                err = (await proc.stderr.read()).decode(errors="replace")
+                raise ProviderError(redact(f"claude CLI exit {proc.returncode}: {err[:300]}"))
+    if not got_partial and final:
+        yield final
+
+
+def _mock_chat(seat: Seat, messages: list[dict]) -> str:
+    last = (messages[-1].get("content", "") if messages else "").strip()
+    first = last.splitlines()[0][:120] if last else ""
+    if env("COUNCIL_MOCK_RICH") == "1":
+        return (
+            f"Here is how I would think about **{first}**.\n\n"
+            "1. **Start with the evidence.** The strongest studies point in one direction, but the effect is "
+            "smaller than headlines suggest [S1].\n"
+            "2. **Look at the tradeoffs.** What works on average may not fit your situation.\n"
+            "3. **Decide what would change your mind.** A large, independent replication would.\n\n"
+            f"| Factor | Weight |\n|---|---|\n| Evidence quality | high |\n| Personal fit | medium |\n\n"
+            f"In short: a reasonable answer exists, but check the numbers before you act. ({seat.label})"
+        )
+    return f"[{seat.label}] mock reply to: {first}"
+
+
+async def stream(seat: Seat, system: str, messages: list[dict], *, max_tokens: int | None = None,
+                 timeout: float | None = None) -> AsyncIterator[str]:
+    """Stream one model's reply to a chat. messages is a list of {role, content}
+    with role user or assistant; the last one is the user's new message."""
+    max_tokens = max_tokens or env_int("COUNCIL_MAX_TOKENS", 4000)
+    temperature = env_float("COUNCIL_TEMPERATURE", 0.6)
+    timeout = timeout or env_int("COUNCIL_TIMEOUT", 240)
+    p = seat.provider
+    if p == "mock":
+        if seat.model == "fail":
+            raise ProviderError("mock failure")
+        delay = env_float("COUNCIL_MOCK_DELAY", 0.01) / 25
+        for word in re.findall(r"\S+\s*|\s+", _mock_chat(seat, messages)):
+            await asyncio.sleep(delay)
+            yield word
+        return
+    if p == "claude_cli":
+        gen = _stream_claude_cli(seat, system, messages, timeout)
+    elif p == "anthropic":
+        gen = _stream_anthropic(seat, system, messages, max_tokens, timeout)
+    else:
+        gen = _stream_openai_compat(seat, system, messages, max_tokens, temperature, timeout)
+    filt = _ThinkFilter()
+    async for chunk in gen:
+        out = filt.feed(chunk)
+        if out:
+            yield out
+    tail = filt.flush()
+    if tail:
+        yield tail
 
 
 async def list_models(provider: str) -> list[str]:

@@ -211,7 +211,9 @@ function renderTree() {
     <a href="#/runs" class="${on("runs")}"><span class="k">h</span><span>history</span><span class="x">${S.runs ? S.runs.length : ""}</span></a>
     <a href="#/roster" class="${on("roster")}"><span class="k">k</span><span>roster &amp; keys</span><span class="x"></span></a>
     <a href="#/doctor" class="${on("doctor")}"><span class="k">x</span><span>doctor</span><span class="x"></span></a>
-    <a href="#/help" class="${on("help")}"><span class="k">?</span><span>help</span><span class="x"></span></a>`;
+    <a href="#/help" class="${on("help")}"><span class="k">?</span><span>help</span><span class="x"></span></a>
+    <h6>views</h6>
+    <a href="/"><span class="k">↗</span><span>chat view</span><span class="x"></span></a>`;
 }
 function renderKeys() {
   const r = route();

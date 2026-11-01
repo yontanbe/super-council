@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "runs"
+CHATS_DIR = ROOT / "chats"
 load_dotenv(ROOT / ".env")
 
 # One OpenRouter key opens several model families, so the default council is
