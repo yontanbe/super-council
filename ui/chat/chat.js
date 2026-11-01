@@ -34,6 +34,9 @@ const I = {
   wallet: svg('<rect x="3" y="6" width="18" height="14" rx="2.5"/><path d="M16 13h2M3 10h18"/>'),
   alert: svg('<path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4.5M12 17.5h.01"/>'),
   bot: svg('<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/>'),
+  plug: svg('<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5"/>'),
+  ext: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+  refresh: svg('<path d="M20 11a8 8 0 0 0-14.7-4.4L4 8M4 4v4h4M4 13a8 8 0 0 0 14.7 4.4L20 16M20 20v-4h-4"/>'),
 };
 const TPL_ICON = { idea: I.bulb, position: I.chart, personal: I.wallet, viral: I.alert, aijob: I.bot };
 
@@ -49,7 +52,9 @@ const S = {
   convs: [], conv: null, picked: [], chair: "",
   opts: Object.assign({ search: "off", mode: "debate", cross: true }, store.get("chat-opts", {})),
   live: new Map(), // message id -> live state of its job
-  ui: { picker: false, q: "", open: new Set(), tabs: {}, filter: "", renaming: "", tpl: null, tplInputs: {}, sidebar: store.get("chat-sidebar", true) },
+  ui: { picker: false, q: "", open: new Set(), tabs: {}, filter: "", renaming: "", tpl: null, tplInputs: {}, sidebar: store.get("chat-sidebar", true),
+    conn: false, keyDraft: {}, codeDraft: {} },
+  conns: null, // { subscriptions, apis } from /api/connections
 };
 const T = () => STR[S.lang];
 const $ = (id) => document.getElementById(id);
@@ -71,13 +76,15 @@ function toast(msg) {
 const FAM = {
   claude: ["#d97757", "C"], openai: ["#10a37f", "O"], kimi: ["#6b5cf6", "K"], glm: ["#2563eb", "Z"], deepseek: ["#4d6bfe", "D"],
   nvidia: ["#76b900", "N"], google: ["#1a73e8", "G"], qwen: ["#7c3aed", "Q"], xai: ["#3f3f46", "X"], meta: ["#0866ff", "L"],
-  mistral: ["#fa520f", "M"], perplexity: ["#1fb8cd", "P"],
+  mistral: ["#fa520f", "M"], perplexity: ["#1fb8cd", "P"], cursor: ["#1f2937", "Cu"],
 };
+const CONN_FAM = { claude: "claude", codex: "openai", gemini: "google", cursor: "cursor" };
+function viaOf(provider) { const m = (S.catalog?.models || []).find((x) => x.provider === provider); return m ? m.via : ""; }
 function modelOf(id) {
   if (S.models.has(id)) return S.models.get(id);
   const i = id.indexOf(":"), provider = id.slice(0, i), model = id.slice(i + 1);
   const tail = model.split("/").pop();
-  return { id, provider, model, name: tail || id, family: "other", ready: true };
+  return { id, provider, model, name: tail || id, family: "other", via: viaOf(provider), ready: true };
 }
 function avatar(id, cls = "") {
   const m = modelOf(id), f = FAM[m.family];
@@ -131,6 +138,7 @@ function renderSidebar() {
     <div class="sb-search">${I.search}<input id="filter" placeholder="${esc(t.search)}" value="${esc(S.ui.filter)}"></div>
     <nav class="convs">${list.length ? ["today", "yesterday", "week", "older"].map(sec).join("") : `<div class="empty-list">${t.noChats}</div>`}</nav>
     <div class="sb-foot">
+      <button data-act="conns">${I.plug}<span>${t.connections}</span>${connDots()}</button>
       <a href="/console#/roster">${I.key}<span>${t.settings}</span></a>
       <a href="/console#/doctor">${I.pulse}<span>${t.health}</span></a>
       <a href="/console#/">${I.term}<span>${t.console}</span></a>
@@ -189,12 +197,13 @@ function pickerHtml() {
       <span style="min-width:0"><div class="nm">${esc(m.name)}</div><div class="id">${esc(m.id)}</div></span>
       <span class="side">${chair ? `<span class="tag chair">${t.chair}</span>` : sel && S.picked.length > 1 ? `<button class="mini" data-act="chair" data-id="${esc(m.id)}">${t.setChair}</button>` : ""}
         <button class="mini" data-act="only" data-id="${esc(m.id)}">${t.only}</button>
-        ${m.ready ? "" : `<span class="tag bad">${t.missingKey}</span>`}</span></div>`;
+        ${m.via && m.via !== "mock" ? `<span class="tag via ${m.via}">${esc(t.via[m.via] || m.via)}</span>` : ""}
+        ${m.ready ? "" : `<span class="tag bad">${esc(notReady(m))}</span>`}</span></div>`;
   };
   const groups = (S.catalog?.groups || []).map((g) => ({ label: g.label, models: g.models.filter(match) })).filter((g) => g.models.length);
   const extra = S.extra.filter(match).slice(0, 150);
   const presets = (S.catalog?.presets || []).filter((p) => p.seats.length);
-  const pname = { council: t.presetCouncil, stock: t.presetStock, fast: t.presetFast };
+  const pname = { mine: t.presetMine, council: t.presetCouncil, stock: t.presetStock, fast: t.presetFast };
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
   const providers = [...new Set((S.catalog?.models || []).map((m) => m.provider))].filter((p) => p !== "mock" && p !== "claude_cli");
   return `<div class="pop" role="dialog" aria-label="${esc(t.pickModels)}">
@@ -204,9 +213,15 @@ function pickerHtml() {
       ${groups.map((g) => `<h6>${esc(g.label)}</h6>${g.models.map(row).join("")}`).join("")}
       ${extra.length ? `<h6>${esc(S.extraFrom || "")}</h6>${extra.map(row).join("")}` : ""}
     </div>
-    <div class="pf"><div class="row"><span class="note">${S.picked.length ? esc(t.selected(S.picked.length)) : esc(t.chooseOne)}</span><button class="btn pri sm" data-act="picker">${t.done}</button></div>
+    <div class="pf"><div class="row"><span class="note">${S.picked.length ? esc(t.selected(S.picked.length)) : esc(t.chooseOne)}</span><button class="btn sm" data-act="conns">${I.plug}${t.connectAccounts}</button><button class="btn pri sm" data-act="picker">${t.done}</button></div>
       <div class="more">${t.loadMore}<select id="prov">${providers.map((p) => `<option ${p === "openrouter" ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button class="btn sm" data-act="loadmore">${t.load}</button></div></div>
   </div>`;
+}
+function notReady(m) {
+  const t = T(), r = m.reason || "";
+  if (/signed in/.test(r)) return t.signedOut;
+  if (/not installed/.test(r)) return t.notInstalled;
+  return t.missingKey;
 }
 function setPicked(ids) {
   S.picked = ids;
@@ -405,7 +420,9 @@ function renderThread() {
 }
 function emptyHtml() {
   const t = T();
-  return `<div class="col"><div class="hero"><h1>${esc(t.greeting)}</h1><p>${esc(t.greetingSub)}</p></div>
+  const subs = S.conns?.subscriptions || [], on = subs.filter((c) => c.status === "connected");
+  const hint = subs.length ? `<button class="connect-hint" data-act="conns"><span class="stack">${subs.map((c) => connAv(c, c.status === "connected" ? "" : "dim")).join("")}</span><span>${esc(on.length ? t.connectedCount(on.map((c) => c.name)) : t.connectHint)}</span></button>` : "";
+  return `<div class="col"><div class="hero"><h1>${esc(t.greeting)}</h1><p>${esc(t.greetingSub)}</p>${hint}</div>
     <div class="starters">${S.templates.slice(0, 5).map((tp) => `<button class="starter" data-act="tpl" data-key="${tp.key}"><b><span class="ic">${TPL_ICON[tp.key] || I.doc}</span>${esc(tplTitle(tp.key))}</b><span>${esc(tplTagline(tp))}</span></button>`).join("")}
       <button class="starter" data-act="tpls"><b><span class="ic">${I.grid}</span>${esc(t.templates)}</b><span>${esc(t.tplSub)}</span></button></div>
     <div class="examples">${t.examples.map((x) => `<button class="chip" data-act="example" data-text="${esc(x)}">${esc(x)}</button>`).join("")}</div></div>`;
@@ -476,6 +493,7 @@ const tplTagline = (tp) => (S.lang === "he" && TPL_HE[tp.key] ? TPL_HE[tp.key][1
 const fieldLabel = (f) => (S.lang === "he" && FIELD_HE[f.label] ? FIELD_HE[f.label] : f.label);
 function renderModal() {
   const box = $("modal"), t = T(), tpl = S.ui.tpl;
+  if (S.ui.conn) { box.classList.remove("hide"); box.innerHTML = connHtml(); return; }
   if (tpl === null) { box.innerHTML = ""; box.classList.add("hide"); return; }
   box.classList.remove("hide");
   if (tpl === "") {
@@ -497,6 +515,90 @@ function renderModal() {
     <div class="db">${tp.privacy_note ? `<div class="nums" style="margin:0 0 14px">${esc(tp.privacy_note)}</div>` : ""}${tp.fields.map(fld).join("")}</div>
     <div class="df"><button class="btn" data-act="tpls">${t.back}</button><span class="sp"></span><span class="note">${esc(t.tplRunsWith(runsWith))}</span><button class="btn pri" data-act="runtpl" ${missing ? "disabled" : ""}>${t.run}</button></div></div>`;
 }
+// ------------------------------------------------------------------ connections
+function connAv(c, cls = "") {
+  const fam = FAM[CONN_FAM[c.key]] || ["#888", "?"];
+  return `<span class="av ${cls}" style="--c:${fam[0]}" title="${esc(c.name)}">${esc(fam[1])}</span>`;
+}
+function connDots() {
+  const subs = S.conns?.subscriptions || [];
+  const n = subs.filter((c) => c.status === "connected").length;
+  return subs.length ? `<span class="cnt" title="${n}/${subs.length}">${n}/${subs.length}</span>` : "";
+}
+async function loadConns(fresh = false) {
+  try { S.conns = await api(`/api/connections${fresh ? "?fresh=1" : ""}`); } catch { return; }
+  renderSidebar();
+  if (S.ui.conn) renderModal();
+  if (!S.conv?.messages?.length) renderThread();
+}
+async function reloadCatalog() {
+  try { const cat = await api("/api/catalog"); S.catalog = cat; S.models.clear(); for (const m of cat.models) S.models.set(m.id, m); } catch { /* keep the old one */ }
+  renderTop();
+}
+function connCard(c) {
+  const t = T(), f = c.login_flow;
+  const pill = `<span class="pill ${c.status}">${esc(t.st[c.status])}${c.account ? ` · <span dir="ltr">${esc(c.account)}</span>` : ""}</span>`;
+  let body = "";
+  if (c.status === "missing") {
+    body = `<div class="cmd"><span>${esc(t.install)}</span><code dir="ltr">${esc(c.install)}</code><button class="ib sm" data-act="copycmd" data-cmd="${esc(c.install)}" title="${esc(t.copy)}">${I.copy}</button></div>
+      <div class="cmd"><span>${esc(t.thenSignIn)}</span><code dir="ltr">${esc(c.login)}</code></div>`;
+  } else if (c.status !== "connected") {
+    body = c.can_login_here ? "" : `<div class="cmd"><span>${esc(t.runInTerminal)}</span><code dir="ltr">${esc(c.login)}</code><button class="ib sm" data-act="copycmd" data-cmd="${esc(c.login)}" title="${esc(t.copy)}">${I.copy}</button></div><p class="note">${esc(t.geminiHow)}</p>`;
+  }
+  if (f && f.state === "running") {
+    body += `<div class="flow"><span class="spin"></span><span>${esc(t.waiting)}</span></div>
+      ${f.url ? `<a class="btn sm" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${I.ext}${esc(t.openSignin)}</a>` : ""}
+      ${f.code ? `<div class="cmd"><span>${esc(t.enterCode)}</span><code dir="ltr" class="big">${esc(f.code)}</code></div>` : ""}
+      ${f.needs_code ? `<div class="keyrow"><input type="text" id="code-${c.key}" data-code="${c.key}" placeholder="${esc(t.pasteCode)}" value="${esc(S.ui.codeDraft[c.key] || "")}" autocomplete="off" dir="ltr"><button class="btn sm pri" data-act="sendcode" data-key="${c.key}">${esc(t.submit)}</button></div>` : ""}`;
+  } else if (f && f.message && c.status !== "connected") {
+    body += `<p class="note warn">${esc(f.message)}</p>`;
+  }
+  if (c.detail) body += `<p class="note warn">${esc(c.detail)}</p>`;
+  const btns = [
+    c.status !== "connected" && c.status !== "missing" && c.can_login_here && !(f && f.state === "running")
+      ? `<button class="btn sm pri" data-act="login" data-key="${c.key}">${esc(t.connect)}</button>` : "",
+    f && f.state === "running" ? `<button class="btn sm" data-act="cancellogin" data-key="${c.key}">${esc(t.cancel)}</button>` : "",
+    `<button class="ib sm" data-act="checkconn" data-key="${c.key}" title="${esc(t.check)}">${I.refresh}</button>`,
+  ].join("");
+  return `<div class="conn ${c.status}"><div class="ch">${connAv(c, "lg")}
+      <div class="cn"><b>${esc(c.name)}</b><span>${esc(c.plan)}</span></div>${pill}<span class="cb2">${btns}</span></div>${body ? `<div class="cbody">${body}</div>` : ""}</div>`;
+}
+function keyRow(r) {
+  const t = T(), draft = S.ui.keyDraft[r.key] || "";
+  return `<div class="krow"><div class="kn"><b>${esc(r.name)}</b><span class="tag via ${r.kind}">${esc(t.via[r.kind] || r.kind)}</span>
+      <span class="pill ${r.set ? "connected" : "signed_out"}">${esc(r.set ? t.keySet : t.keyMissing)}</span></div>
+    <div class="keyrow"><input type="password" data-key-input="${r.key}" placeholder="${esc(r.set ? t.replaceKey : t.paste)} (${esc(r.key)})" value="${esc(draft)}" autocomplete="off" spellcheck="false" dir="ltr">
+      <button class="btn sm" data-act="savekey" data-k="${r.key}" ${draft.trim() ? "" : "disabled"}>${esc(t.save)}</button>
+      <a class="ib sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" title="${esc(t.getKey)}">${I.ext}</a></div></div>`;
+}
+function connHtml() {
+  const t = T(), c = S.conns;
+  const subs = c ? c.subscriptions.map(connCard).join("") : `<p class="note">${esc(t.loading)}</p>`;
+  const apis = c ? c.apis : [];
+  const gw = apis.filter((r) => r.kind === "aggregator"), direct = apis.filter((r) => r.kind !== "aggregator");
+  return `<div class="dlg wide" role="dialog" aria-modal="true" aria-label="${esc(t.connections)}"><div class="dh"><div style="flex:1"><h2>${esc(t.connections)}</h2><p>${esc(t.connSub)}</p></div>
+      <button class="ib" data-act="refreshconns" title="${esc(t.check)}">${I.refresh}</button><button class="ib" data-act="closemodal">${I.x}</button></div>
+    <div class="db conns">
+      <section><h3>${esc(t.subs)}</h3><p class="note">${esc(t.subsHint)}</p><div class="cgrid">${subs}</div></section>
+      <section><h3>${esc(t.gateways)}</h3><p class="note">${esc(t.gatewaysHint)}</p>${gw.map(keyRow).join("")}</section>
+      <section><h3>${esc(t.directKeys)}</h3><p class="note">${esc(t.directHint)}</p>${direct.map(keyRow).join("")}</section>
+    </div>
+    <div class="df"><span class="note">${esc(t.shareNote)}</span><span class="sp"></span><button class="btn pri" data-act="mixpreset">${I.users}${esc(t.useMixed)}</button></div></div>`;
+}
+let connPoll = null;
+function pollConns() {
+  clearTimeout(connPoll);
+  const running = (S.conns?.subscriptions || []).some((c) => c.login_flow?.state === "running");
+  if (!S.ui.conn || !running) return;
+  connPoll = setTimeout(async () => {
+    const before = new Set((S.conns?.subscriptions || []).filter((c) => c.status === "connected").map((c) => c.key));
+    await loadConns(true);
+    const now = (S.conns?.subscriptions || []).filter((c) => c.status === "connected" && !before.has(c.key));
+    if (now.length) { toast(T().nowConnected(now.map((c) => c.name).join(", "))); reloadCatalog(); }
+    pollConns();
+  }, 2500);
+}
+
 async function runTemplate() {
   const tp = S.templates.find((x) => x.key === S.ui.tpl), inputs = S.ui.tplInputs[tp.key];
   const search = S.opts.search === "off" ? "" : S.opts.search;
@@ -591,7 +693,43 @@ const ACT = {
   tpl(el) { S.ui.tpl = el.dataset.key; renderModal(); },
   topt(el) { S.ui.tplInputs[S.ui.tpl][el.dataset.k] = el.dataset.v; renderModal(); },
   runtpl: runTemplate,
-  closemodal() { S.ui.tpl = null; renderModal(); },
+  closemodal() { S.ui.tpl = null; S.ui.conn = false; renderModal(); },
+  async conns() { S.ui.conn = true; S.ui.picker = false; renderTop(); closeDrawer(); renderModal(); await loadConns(true); pollConns(); },
+  async refreshconns() { await loadConns(true); await reloadCatalog(); },
+  async checkconn(el) {
+    try { const c = await api(`/api/connections/${el.dataset.key}/check`, { json: {} }); const i = S.conns.subscriptions.findIndex((x) => x.key === c.key); S.conns.subscriptions[i] = c; } catch (e) { toast(e.message); }
+    renderModal(); renderSidebar(); reloadCatalog();
+  },
+  async login(el) {
+    const key = el.dataset.key;
+    try {
+      const r = await api(`/api/connections/${key}/login`, { json: {} });
+      const i = S.conns.subscriptions.findIndex((x) => x.key === key);
+      S.conns.subscriptions[i] = { ...r.connection, login_flow: r.flow };
+      if (r.flow?.state === "terminal") toast(r.flow.message);
+    } catch (e) { toast(e.message); }
+    renderModal(); pollConns();
+  },
+  async cancellogin(el) { await api(`/api/connections/${el.dataset.key}/cancel`, { json: {} }).catch(() => {}); await loadConns(true); },
+  async sendcode(el) {
+    const key = el.dataset.key, code = (S.ui.codeDraft[key] || "").trim();
+    if (!code) return;
+    const r = await api(`/api/connections/${key}/code`, { json: { code } }).catch((e) => ({ error: e.message }));
+    if (r.error) toast(r.error); else { S.ui.codeDraft[key] = ""; toast(T().codeSent); }
+    pollConns();
+  },
+  async savekey(el) {
+    const k = el.dataset.k, v = (S.ui.keyDraft[k] || "").trim();
+    if (!v) return;
+    try { await api("/api/settings", { json: { secrets: { [k]: v } } }); S.ui.keyDraft[k] = ""; toast(T().saved); } catch (e) { toast(e.message); }
+    await loadConns(); await reloadCatalog();
+  },
+  copycmd(el) { navigator.clipboard?.writeText(el.dataset.cmd).then(() => toast(T().copied), () => {}); },
+  mixpreset() {
+    const p = (S.catalog?.presets || []).find((x) => x.key === "mine");
+    if (!p) { toast(T().needTwo); return; }
+    setPicked([...p.seats]); S.chair = p.chair; S.ui.conn = false; renderModal(); renderTop(); toast(T().selected(p.seats.length));
+  },
   rename(el) { S.ui.renaming = el.dataset.id; renderSidebar(); },
   async delete(el) {
     if (!confirm(T().confirmDelete)) return;
@@ -619,14 +757,17 @@ document.addEventListener("click", (e) => {
   if (S.ui.picker && !e.target.closest(".pop") && !e.target.closest(".picker-btn")) { S.ui.picker = false; S.ui.q = ""; renderTop(); }
   if (e.target.closest(".convs a")) closeDrawer();
   if (e.target.id === "scrim") closeDrawer();
-  if (e.target.id === "modal") { S.ui.tpl = null; renderModal(); }
+  if (e.target.id === "modal") { S.ui.tpl = null; S.ui.conn = false; renderModal(); }
 });
 document.addEventListener("input", (e) => {
+  const kk = e.target.dataset?.keyInput, cc = e.target.dataset?.code;
+  if (kk) { S.ui.keyDraft[kk] = e.target.value; const b = e.target.parentElement.querySelector("[data-act=savekey]"); if (b) b.disabled = !e.target.value.trim(); return; }
+  if (cc) { S.ui.codeDraft[cc] = e.target.value; return; }
   const k = e.target.dataset?.tf;
   if (k) { S.ui.tplInputs[S.ui.tpl][k] = e.target.value; const b = document.querySelector('[data-act="runtpl"]'); const tp = S.templates.find((x) => x.key === S.ui.tpl); if (b) b.disabled = tp.fields.some((f) => f.required && !String(S.ui.tplInputs[S.ui.tpl][f.key] || "").trim()); }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (S.ui.tpl !== null) { S.ui.tpl = null; renderModal(); } else if (S.ui.picker) { S.ui.picker = false; renderTop(); } }
+  if (e.key === "Escape") { if (S.ui.conn || S.ui.tpl !== null) { S.ui.tpl = null; S.ui.conn = false; renderModal(); } else if (S.ui.picker) { S.ui.picker = false; renderTop(); } }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newChat(); }
 });
 window.addEventListener("hashchange", route);
@@ -644,4 +785,6 @@ setInterval(() => { for (const el of document.querySelectorAll("[data-since]")) 
   } catch { toast(STR[S.lang].serverDown); }
   await loadConvs();
   await route();
+  loadConns();
+  if (location.search.includes("connect")) ACT.conns();
 })();

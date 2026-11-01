@@ -46,9 +46,53 @@ OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "sambanova": ("https://api.sambanova.ai/v1", "SAMBANOVA_API_KEY"),
     "ollama": ("http://localhost:11434/v1", ""),
     "lmstudio": ("http://localhost:1234/v1", ""),
+    # More direct APIs, each with its own key
+    "moonshot": ("https://api.moonshot.ai/v1", "MOONSHOT_API_KEY"),
+    "zai": ("https://api.z.ai/api/paas/v4", "ZAI_API_KEY"),
+    "dashscope": ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY"),
+    "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
+    # Another gateway that reaches many labs with one key (like OpenRouter)
+    "aigateway": ("https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY"),
 }
 
-SPECIAL = ("claude_cli", "anthropic", "mock", "custom")
+SPECIAL = ("claude_cli", "codex_cli", "gemini_cli", "cursor_cli", "anthropic", "mock", "custom")
+
+# Subscription seats: the official CLI of each lab, logged in with the user's own
+# plan. The council never touches their tokens; it only runs the CLI.
+CLI_BINS = {
+    "claude_cli": ("CLAUDE_BIN", ("claude",)),
+    "codex_cli": ("CODEX_BIN", ("codex",)),
+    "gemini_cli": ("GEMINI_BIN", ("gemini",)),
+    "cursor_cli": ("CURSOR_BIN", ("cursor-agent", "agent")),
+}
+# API keys a CLI would prefer over the subscription login. Removed from the
+# child process so billing never moves from the plan to an API account.
+CLI_STRIP = {
+    "claude_cli": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    "codex_cli": ("OPENAI_API_KEY", "CODEX_API_KEY"),
+    "gemini_cli": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"),
+    "cursor_cli": ("CURSOR_API_KEY",),
+}
+CLI_LABEL = {"claude_cli": "Claude Code CLI", "codex_cli": "Codex CLI (ChatGPT)", "gemini_cli": "Gemini CLI",
+             "cursor_cli": "Cursor CLI"}
+
+
+def cli_bin(provider: str) -> str | None:
+    """Path of the CLI for a subscription seat, or None when it is not installed."""
+    var, names = CLI_BINS[provider]
+    custom = env(var)
+    for name in ((custom,) if custom else names):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def cli_env(provider: str) -> dict:
+    strip = set(CLI_STRIP.get(provider, ()))
+    child = {k: v for k, v in os.environ.items() if k not in strip}
+    child["COUNCIL_NESTED"] = "1"
+    return child
 
 
 def known_providers() -> list[str]:
@@ -91,10 +135,10 @@ def credential_problem(provider: str) -> str | None:
     """None when the provider is usable, otherwise a short human reason."""
     if provider == "mock":
         return None
-    if provider == "claude_cli":
-        if shutil.which(env("CLAUDE_BIN", "claude")):
+    if provider in CLI_BINS:
+        if cli_bin(provider):
             return None
-        return "claude CLI not found (install Claude Code and run claude login)"
+        return f"{CLI_LABEL[provider]} not installed (see Connections)"
     if provider == "anthropic":
         return None if env("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY missing"
     info = compat_info(provider)
@@ -342,6 +386,10 @@ async def complete(
         return await _mock(seat, system, prompt)
     if p == "claude_cli":
         return await _claude_cli(seat.model, system, prompt, timeout)
+    if p in _PARSERS:
+        parts = [c async for c in stream(seat, "", [{"role": "user", "content": f"{system}\n\n{prompt}" if system else prompt}],
+                                         timeout=timeout)]
+        return "".join(parts).strip()
     if p == "anthropic":
         return await _anthropic(seat.model, system, prompt, max_tokens, timeout)
     return await _openai_compat(p, seat.model, system, prompt, max_tokens, temperature, timeout)
@@ -565,6 +613,167 @@ async def _stream_claude_cli(seat: Seat, system: str, messages: list[dict], time
         yield final
 
 
+_cli_sems: dict[tuple[str, int], asyncio.Semaphore] = {}
+
+
+def _cli_sem(provider: str) -> asyncio.Semaphore:
+    key = (provider, id(asyncio.get_running_loop()))
+    if key not in _cli_sems:
+        _cli_sems[key] = asyncio.Semaphore(max(1, env_int("COUNCIL_CLI_CONCURRENCY", 2)))
+    return _cli_sems[key]
+
+
+class _CliState:
+    def __init__(self) -> None:
+        self.texts: dict[str, str] = {}
+        self.final = ""
+        self.error = ""
+        self.emitted = False
+
+
+def _parse_codex(obj: dict, st: _CliState) -> str:
+    """codex exec --json: item.* events carry agent_message text; turn.failed
+    and error carry failures."""
+    t = obj.get("type", "")
+    if t in ("item.completed", "item.updated", "item.started"):
+        item = obj.get("item") or {}
+        if item.get("type") not in ("agent_message", "assistant_message"):
+            return ""
+        iid, text = str(item.get("id", "")), item.get("text") or ""
+        prev = st.texts.get(iid, "")
+        if not text.startswith(prev):
+            return ""
+        st.texts[iid] = text
+        delta = text[len(prev):]
+        if delta and not prev and st.emitted:
+            delta = "\n\n" + delta
+        return delta
+    if t == "turn.failed":
+        st.error = str((obj.get("error") or {}).get("message") or "turn failed")
+    elif t == "error":
+        st.error = str(obj.get("message") or "error")
+    return ""
+
+
+def _parse_gemini(obj: dict, st: _CliState) -> str:
+    """gemini -o stream-json: message events (role assistant, delta true),
+    result (status success or error) and error events."""
+    t = obj.get("type", "")
+    if t == "message" and obj.get("role") == "assistant":
+        return str(obj.get("content") or "")
+    if t == "result" and obj.get("status") == "error":
+        st.error = str((obj.get("error") or {}).get("message") or "error")
+    elif t == "error" and obj.get("severity", "error") == "error":
+        st.error = str(obj.get("message") or "error")
+    return ""
+
+
+def _parse_cursor(obj: dict, st: _CliState) -> str:
+    """agent -p --output-format stream-json --stream-partial-output: only
+    assistant events with timestamp_ms and without model_call_id are new text;
+    the terminal result event carries the full answer."""
+    t = obj.get("type", "")
+    if t == "assistant" and "timestamp_ms" in obj and "model_call_id" not in obj:
+        content = (obj.get("message") or {}).get("content") or []
+        return "".join(c.get("text", "") for c in content if isinstance(c, dict))
+    if t == "result":
+        if obj.get("is_error") or obj.get("subtype") not in (None, "success"):
+            st.error = str(obj.get("result") or obj.get("error") or "error")
+        else:
+            st.final = str(obj.get("result") or "")
+    return ""
+
+
+def _cli_command(provider: str, exe: str, model: str, prompt: str, tmp: str) -> tuple[list[str], bool]:
+    """(argv, send prompt on stdin)."""
+    use_model = model and model.lower() not in ("default", "auto", "")
+    if provider == "codex_cli":
+        cmd = [exe, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+               "--color", "never", "--cd", tmp]
+        if use_model:
+            cmd += ["-m", model]
+        return cmd + shlex.split(env("CODEX_CLI_EXTRA_ARGS")) + ["-"], True
+    if provider == "gemini_cli":
+        cmd = [exe, "-o", "stream-json", "--skip-trust"]
+        if use_model:
+            cmd += ["-m", model]
+        return cmd + shlex.split(env("GEMINI_CLI_EXTRA_ARGS")) + ["-p", "Answer the request above."], True
+    if provider == "cursor_cli":
+        cmd = [exe, "-p", "--output-format", "stream-json", "--stream-partial-output", "--mode", "ask",
+               "--trust", "--workspace", tmp]
+        if use_model:
+            cmd += ["--model", model]
+        limit = env_int("CURSOR_CLI_MAX_PROMPT", 120000)
+        if len(prompt) > limit:
+            prompt = prompt[: limit // 2] + "\n\n[middle of the prompt cut for length]\n\n" + prompt[-limit // 2:]
+        return cmd + shlex.split(env("CURSOR_CLI_EXTRA_ARGS")) + [prompt], False
+    raise ProviderError(f"not a CLI provider: {provider}")
+
+
+_PARSERS = {"codex_cli": _parse_codex, "gemini_cli": _parse_gemini, "cursor_cli": _parse_cursor}
+
+
+async def _stream_cli(seat: Seat, system: str, messages: list[dict], timeout: float) -> AsyncIterator[str]:
+    """Run a subscription CLI headless in an empty temp dir and stream its
+    answer. Same safety as claude_cli: the plan's own login, API keys
+    stripped, COUNCIL_NESTED=1, read only or ask mode, no project config."""
+    exe = cli_bin(seat.provider)
+    if not exe:
+        raise ProviderError(f"{CLI_LABEL[seat.provider]} not installed (see Connections)")
+    prompt = _flat_prompt(system, messages)
+    parse, st = _PARSERS[seat.provider], _CliState()
+    async with _cli_sem(seat.provider):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, via_stdin = _cli_command(seat.provider, exe, seat.model, prompt, tmp)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, cwd=tmp, env=cli_env(seat.provider), limit=2**22)
+            if via_stdin:
+                proc.stdin.write(prompt.encode())
+                await proc.stdin.drain()
+            proc.stdin.close()
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise asyncio.TimeoutError
+                    line = await asyncio.wait_for(proc.stdout.readline(), left)
+                    if not line:
+                        break
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    delta = parse(obj, st)
+                    if delta:
+                        st.emitted = True
+                        yield delta
+                await proc.wait()
+            except asyncio.TimeoutError:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                last = f" (last message: {st.error})" if st.error else ""
+                raise ProviderError(redact(f"{CLI_LABEL[seat.provider]} timed out after {int(timeout)}s{last}"))
+            except (asyncio.CancelledError, GeneratorExit):
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                raise
+            err = ""
+            if proc.returncode not in (0, None) or (st.error and not st.emitted):
+                err = (await proc.stderr.read()).decode(errors="replace").strip()
+    if not st.emitted and st.final:
+        yield st.final
+        st.emitted = True
+    if not st.emitted:
+        why = st.error or err[-400:] or f"exit code {proc.returncode}"
+        raise ProviderError(redact(f"{CLI_LABEL[seat.provider]}: {why}"))
+
+
 def _mock_chat(seat: Seat, messages: list[dict]) -> str:
     last = (messages[-1].get("content", "") if messages else "").strip()
     first = last.splitlines()[0][:120] if last else ""
@@ -599,6 +808,8 @@ async def stream(seat: Seat, system: str, messages: list[dict], *, max_tokens: i
         return
     if p == "claude_cli":
         gen = _stream_claude_cli(seat, system, messages, timeout)
+    elif p in _PARSERS:
+        gen = _stream_cli(seat, system, messages, timeout)
     elif p == "anthropic":
         gen = _stream_anthropic(seat, system, messages, max_tokens, timeout)
     else:
@@ -613,11 +824,36 @@ async def stream(seat: Seat, system: str, messages: list[dict], *, max_tokens: i
         yield tail
 
 
+async def _cursor_models() -> list[str]:
+    """Models the logged in Cursor account can use (agent models)."""
+    exe = cli_bin("cursor_cli")
+    if not exe:
+        raise ProviderError("Cursor CLI not installed")
+    try:
+        proc = await asyncio.create_subprocess_exec(exe, "models", stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, env=cli_env("cursor_cli"))
+        out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    except (OSError, asyncio.TimeoutError):
+        return ["auto"]
+    ids = []
+    for line in out.decode(errors="replace").splitlines():
+        m = re.match(r"^\s*(?:[-*•]\s*)?([a-z0-9][\w.\-]*[a-z0-9])(?:\s|$)", line.strip().lower())
+        if m and m.group(1) not in ("available", "models", "model") and m.group(1) not in ids:
+            ids.append(m.group(1))
+    return ids or ["auto"]
+
+
 async def list_models(provider: str) -> list[str]:
     """Ask a provider which model ids the current key can use."""
     provider = provider.lower()
     if provider == "claude_cli":
         return ["opus", "sonnet", "haiku"]
+    if provider == "codex_cli":
+        return ["default"] + [m.strip() for m in env("CODEX_MODELS").split(",") if m.strip()]
+    if provider == "gemini_cli":
+        return ["default"] + [m.strip() for m in env("GEMINI_CLI_MODELS", "gemini-2.5-pro,gemini-2.5-flash").split(",") if m.strip()]
+    if provider == "cursor_cli":
+        return await _cursor_models()
     if provider == "mock":
         return ["echo", "fail"]
     problem = credential_problem(provider)

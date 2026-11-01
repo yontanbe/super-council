@@ -12,7 +12,36 @@ def _csv(raw: str) -> list[str]:
     return [x.strip() for x in (raw or "").replace(" ", ",").split(",") if x.strip()]
 
 
+async def _connect(key: str) -> None:
+    import subprocess
+
+    from . import connections
+    from .providers import cli_bin, cli_env
+
+    if not key:
+        print("Subscriptions and keys on this machine:")
+        print("\n".join(connections.summary_lines(await connections.all_status(fresh=True))))
+        print("\nSign in with: python -m council.cli connect claude|codex|gemini|cursor")
+        return
+    c = connections.CONNECTIONS.get(key)
+    if not c:
+        raise SystemExit("unknown connection, use claude, codex, gemini or cursor")
+    exe = cli_bin(c["provider"])
+    if not exe:
+        raise SystemExit(f"{c['name']} CLI is not installed. Install it with:\n  {c['install']}")
+    child = cli_env(c["provider"])
+    child.pop("COUNCIL_NESTED", None)
+    if c["login_args"] is None:
+        print("Gemini CLI opens now. Choose Login with Google, finish in the browser, then type /quit.")
+    subprocess.run([exe, *(c["login_args"] or [])], env=child)
+    st = await connections.status(key, fresh=True)
+    print(f"{c['name']}: {st['status']}" + (f" as {st['account']}" if st["account"] else ""))
+
+
 async def _run(a: argparse.Namespace) -> None:
+    if a.cmd == "connect":
+        await _connect(a.key)
+        return
     if a.cmd == "models":
         print("\n".join(await list_models(a.provider)))
         return
@@ -97,6 +126,8 @@ def main() -> None:
             s.add_argument("--review", action="store_true")
     m = sub.add_parser("models")
     m.add_argument("provider")
+    cn = sub.add_parser("connect", help="show or sign in to Claude, ChatGPT (Codex), Gemini and Cursor plans")
+    cn.add_argument("key", nargs="?", default="", choices=("", "claude", "codex", "gemini", "cursor"))
     d = sub.add_parser("doctor")
     d.add_argument("--domain", default="")
     d.add_argument("--scrapers", action="store_true")

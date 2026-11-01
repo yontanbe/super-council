@@ -52,13 +52,19 @@ council/engine.py
  |
  v
 council/providers.py  complete(seat, system, prompt)
- |-- claude_cli    local claude -p, subscription billing, ANTHROPIC_API_KEY stripped,
- |                 empty temp cwd, COUNCIL_NESTED=1, concurrency limit
+ |-- subscriptions: the lab's official CLI, signed in with the user's own plan
+ |     claude_cli  claude -p --output-format stream-json
+ |     codex_cli   codex exec --json --sandbox read-only (ChatGPT plan), prompt on stdin
+ |     gemini_cli  gemini -o stream-json (Login with Google), prompt on stdin
+ |     cursor_cli  cursor-agent -p --output-format stream-json --mode ask
+ |                 all: matching API key stripped from the child env, empty temp cwd,
+ |                 COUNCIL_NESTED=1, a concurrency limit per CLI, errors redacted
  |-- anthropic     Messages API (only if you choose API billing)
- |-- OpenAI compatible: openrouter (OpenAI, Kimi, GLM, DeepSeek, Nemotron and more
- |                 through one key), openai, gemini, hf, xai, deepseek, groq, mistral,
- |                 together, perplexity, cerebras, fireworks, sambanova, ollama,
- |                 lmstudio, custom
+ |-- OpenAI compatible gateways: openrouter (OpenAI, Kimi, GLM, DeepSeek, Nemotron and
+ |                 more through one key), aigateway (Vercel), together, hf
+ |-- OpenAI compatible direct: openai, gemini, deepseek, moonshot, zai, dashscope,
+ |                 nvidia, xai, groq, mistral, perplexity, cerebras, fireworks,
+ |                 sambanova, ollama, lmstudio, custom
  '-- mock          offline tests
  |
  v
@@ -158,7 +164,9 @@ A debate with six seats, cross examination and two rounds can be long. When a tr
 - Keys live only in .env (gitignored). Errors pass through redact() before they reach a transcript.
 - fetch_page refuses localhost and private addresses.
 - composio_run and the Composio search backend only run slugs listed in COMPOSIO_ALLOWED_TOOLS, because Composio can also act on connected accounts such as mail and social networks. apify_run and composio_run are not pre approved in .claude/settings.json, so Claude Code asks before each run.
-- A nested claude_cli seat cannot call the council again (COUNCIL_NESTED guard).
+- A nested subscription seat cannot call the council again (COUNCIL_NESTED guard).
+- council/connections.py only asks each CLI whether it is signed in (claude auth status, codex login status, cursor-agent status, the presence of ~/.gemini/oauth_creds.json) and keeps three fields: logged in, method, account email. It never reads tokens. It can start the CLI's own login flow from the web UI (POST with the X-Council header, local host only); the page shows the URL and device code the CLI printed so the user finishes in the browser.
+- The catalog marks every seat with how it is reached (subscription, api, aggregator, local). The mixed preset picks one ready seat per model family, subscriptions first, so a council can hold plans and API keys from different labs at once.
 
 ## Adding things
 

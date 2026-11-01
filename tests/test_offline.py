@@ -715,7 +715,24 @@ def test_catalog_names_and_groups():
     c = catalog.catalog()
     fams = [g["family"] for g in c["groups"]]
     assert fams.index("claude") < fams.index("openai") < fams.index("kimi")
-    assert any(m["id"] == "mock:alpha" for m in c["models"]) and c["presets"][0]["key"] == "council"
+    assert any(m["id"] == "mock:alpha" for m in c["models"])
+    keys = [p["key"] for p in c["presets"]]
+    assert "council" in keys and keys[0] == "mine", keys  # mock seats are ready, so the mixed preset leads
+    assert name("codex_cli:default") == "ChatGPT (Codex)" and name("cursor_cli:auto") == "Cursor Auto"
+    fam = lambda sid: catalog.family(parse_seats(sid)[0])
+    assert fam("codex_cli:gpt-5.5") == "openai" and fam("gemini_cli:default") == "google"
+    assert fam("cursor_cli:auto") == "cursor" and fam("cursor_cli:claude-4.5-sonnet") == "claude"
+    assert fam("moonshot:kimi-k2.6") == "kimi" and fam("zai:glm-5.1") == "glm"
+    assert [catalog.via(p) for p in ("codex_cli", "openrouter", "deepseek", "ollama")] == [
+        "subscription", "aggregator", "api", "local"]
+    # Mixed preset: subscriptions first, one seat per family, logged out seats excluded.
+    models = [catalog.entry(parse_seats(s)[0], "curated") for s in
+              ("openrouter:openai/gpt-5.5", "codex_cli:default", "openrouter:z-ai/glm-5.1", "zai:glm-5.1")]
+    for m in models:
+        m["ready"] = True
+    assert catalog.mixed(models) == ["codex_cli:default", "zai:glm-5.1"]
+    out = catalog.catalog(signed_out={"claude_cli"})
+    assert all(not m["ready"] and "signed in" in m["reason"] for m in out["models"] if m["provider"] == "claude_cli")
 
 
 def test_chats_store_and_history():
@@ -783,6 +800,154 @@ def test_web_chat_and_council_in_conversation():
         assert c.delete(f"/api/conversations/{cid}").status_code == 403  # no X-Council header
         assert c.delete(f"/api/conversations/{cid}", headers=h).json()["ok"] is True
         assert c.get("/api/catalog").json()["groups"]
+
+
+FAKE_CLI = r"""#!PYTHON
+import json, os, sys, time
+name = os.path.basename(sys.argv[0]); args = sys.argv[1:]
+log = os.environ["FAKE_LOG"]
+def out(o): print(json.dumps(o), flush=True)
+def record(stdin=""):
+    with open(log, "a") as f:
+        f.write(json.dumps({"name": name, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                            "keys": sorted(k for k in os.environ if k.endswith("_API_KEY")),
+                            "nested": os.environ.get("COUNCIL_NESTED")}) + "\n")
+mode = os.environ.get("FAKE_MODE", "ok")
+if name == "codex":
+    if args[:2] == ["login", "status"]:
+        print("Logged in using ChatGPT"); sys.exit(0)
+    if args[:1] == ["login"]:
+        print("Open https://auth.openai.com/codex/device?x=1 and enter ABCD-12345", flush=True); time.sleep(0.5); sys.exit(0)
+    record(sys.stdin.read())
+    out({"type": "thread.started", "thread_id": "t"}); out({"type": "turn.started"})
+    if mode == "fail":
+        out({"type": "turn.failed", "error": {"message": "usage limit reached"}}); sys.exit(1)
+    out({"type": "item.completed", "item": {"id": "r", "type": "reasoning", "text": "secret thoughts"}})
+    out({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": "Hello from Codex."}})
+    out({"type": "turn.completed", "usage": {}})
+elif name == "gemini":
+    record(sys.stdin.read())
+    out({"type": "init", "session_id": "s", "model": "gemini-2.5-pro"})
+    out({"type": "message", "role": "user", "content": "ignored"})
+    for part in ("Hello ", "from ", "Gemini."):
+        out({"type": "message", "role": "assistant", "content": part, "delta": True})
+    out({"type": "result", "status": "success", "stats": {}})
+elif name == "cursor-agent":
+    if args[:1] == ["status"]:
+        print("Logged in as dana@example.com"); sys.exit(0)
+    record()
+    out({"type": "system", "subtype": "init", "model": "auto"})
+    if mode == "partial":
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hello "}]}, "timestamp_ms": 1})
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Cursor."}]}, "timestamp_ms": 2})
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hello Cursor."}]}, "timestamp_ms": 3, "model_call_id": "c"})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "Hello Cursor."})
+"""
+
+
+def _fake_clis(tmp: str) -> dict:
+    import stat
+    body = FAKE_CLI.replace("#!PYTHON", "#!" + sys.executable)
+    paths = {}
+    for n in ("codex", "gemini", "cursor-agent"):
+        path = Path(tmp) / n
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        paths[n] = str(path)
+    return {"CODEX_BIN": paths["codex"], "GEMINI_BIN": paths["gemini"], "CURSOR_BIN": paths["cursor-agent"],
+            "FAKE_LOG": str(Path(tmp) / "log.jsonl"), "OPENAI_API_KEY": "sk-fake-should-not-pass",
+            "GEMINI_API_KEY": "fake-gemini", "CURSOR_API_KEY": "fake-cursor", "OPENROUTER_API_KEY": "or-kept"}
+
+
+def _log(tmp: str) -> list[dict]:
+    import json
+    p = Path(tmp) / "log.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+async def test_subscription_cli_seats():
+    from council import providers
+    from council.config import Seat
+
+    async def run(seat, prompt="What is 2+2?"):
+        return "".join([c async for c in providers.stream(seat, "Be brief.", [{"role": "user", "content": prompt}])])
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp)):
+        assert providers.credential_problem("codex_cli") is None
+        assert await run(Seat("codex_cli", "gpt-5.5")) == "Hello from Codex."
+        assert await run(Seat("gemini_cli", "default")) == "Hello from Gemini."
+        assert await run(Seat("cursor_cli", "auto")) == "Hello Cursor."  # result event fallback
+        with _env(FAKE_MODE="partial"):
+            assert await run(Seat("cursor_cli", "auto")) == "Hello Cursor."  # partials, no duplicate
+        assert await providers.complete(Seat("gemini_cli", "default"), "sys", "q") == "Hello from Gemini."
+        with _env(FAKE_MODE="fail"):
+            try:
+                await run(Seat("codex_cli", "default"))
+                raise AssertionError("expected failure")
+            except providers.ProviderError as e:
+                assert "usage limit reached" in str(e)
+        log = _log(tmp)
+        codex, gem, cur = log[0], log[1], log[2]
+        assert codex["args"][:2] == ["exec", "--json"] and "read-only" in codex["args"] and codex["args"][-1] == "-"
+        assert ["-m", "gpt-5.5"] == codex["args"][codex["args"].index("-m"):codex["args"].index("-m") + 2]
+        assert "What is 2+2?" in codex["stdin"] and "Be brief." in codex["stdin"]
+        assert "-m" not in gem["args"] and gem["args"][:2] == ["-o", "stream-json"] and "2+2" in gem["stdin"]
+        assert "--mode" in cur["args"] and cur["args"][cur["args"].index("--mode") + 1] == "ask"
+        assert "2+2" in cur["args"][-1] and "--model" not in cur["args"]
+        for row in log:
+            assert row["nested"] == "1" and Path(row["cwd"]).resolve() != Path.cwd().resolve()
+        assert "OPENAI_API_KEY" not in codex["keys"] and "OPENROUTER_API_KEY" in codex["keys"]
+        assert "GEMINI_API_KEY" not in gem["keys"] and "CURSOR_API_KEY" not in cur["keys"]
+    with _env(CODEX_BIN="/nonexistent/codex-cli"):
+        assert "not installed" in providers.credential_problem("codex_cli")
+
+
+async def test_connections_status_and_login():
+    from council import connections
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp), GEMINI_CLI_HOME=tmp):
+        connections._cache.clear()
+        codex = await connections.status("codex", fresh=True)
+        assert codex["status"] == "connected" and codex["method"] == "chatgpt"
+        cur = await connections.status("cursor", fresh=True)
+        assert cur["status"] == "connected" and cur["account"] == "dana@example.com"
+        gem = await connections.status("gemini", fresh=True)
+        assert gem["status"] == "signed_out" and not gem["can_login_here"]
+        (Path(tmp) / ".gemini").mkdir()
+        (Path(tmp) / ".gemini" / "oauth_creds.json").write_text("{}")
+        assert (await connections.status("gemini", fresh=True))["status"] == "connected"
+        flow = await connections.start_login("codex")
+        assert flow["url"].startswith("https://auth.openai.com/") and flow["code"] == "ABCD-12345"
+        await connections._logins["codex"]["task"]
+        assert connections._logins["codex"]["state"] == "done"
+        rows = connections.api_keys()
+        assert {r["provider"] for r in rows} >= {"openrouter", "moonshot", "zai", "nvidia", "aigateway"}
+        assert all(set(r) == {"provider", "name", "key", "set", "url", "kind"} for r in rows)
+        assert next(r for r in rows if r["provider"] == "openrouter")["set"] is True
+    connections._cache.clear()
+    connections._logins.clear()
+
+
+def test_web_connections_routes():
+    from council import connections
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp), GEMINI_CLI_HOME=tmp):
+        connections._cache.clear()
+        c = _client()
+        data = c.get("/api/connections").json()
+        keys = {s["key"]: s for s in data["subscriptions"]}
+        assert set(keys) == {"claude", "codex", "gemini", "cursor"} and keys["codex"]["status"] == "connected"
+        assert "sk-fake" not in str(data) and "or-kept" not in str(data)
+        assert c.post("/api/connections/codex/check").status_code == 403  # no X-Council header
+        h = {"X-Council": "1"}
+        assert c.post("/api/connections/codex/check", headers=h).json()["status"] == "connected"
+        assert c.post("/api/connections/nope/check", headers=h).status_code == 404
+        r = c.post("/api/connections/gemini/login", headers=h).json()
+        assert r["flow"]["state"] == "terminal"
+        cat = c.get("/api/catalog").json()
+        gem = next(m for m in cat["models"] if m["id"] == "gemini_cli:default")
+        assert gem["via"] == "subscription" and gem["ready"] is False  # installed but not signed in
+    connections._cache.clear()
 
 
 if __name__ == "__main__":

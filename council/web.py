@@ -27,7 +27,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__, catalog, chats, engine, runs, scrapers, templates
+from . import __version__, catalog, chats, connections, engine, runs, scrapers, templates
 from .config import DOMAIN_KEYS, ROOT, env, env_bool, parse_seats, resolve_roster
 from .providers import OPENAI_COMPAT, credential_problem, known_providers, list_models, redact
 from .providers import stream as stream_model
@@ -57,7 +57,8 @@ SECRET_KEYS = sorted(
 )
 
 PROVIDER_KEYS = {p: k for p, (_, k) in OPENAI_COMPAT.items()}
-PROVIDER_KEYS.update({"anthropic": "ANTHROPIC_API_KEY", "claude_cli": "", "custom": "CUSTOM_API_KEY", "mock": ""})
+PROVIDER_KEYS.update({"anthropic": "ANTHROPIC_API_KEY", "claude_cli": "", "codex_cli": "", "gemini_cli": "",
+                      "cursor_cli": "", "custom": "CUSTOM_API_KEY", "mock": ""})
 
 
 # ------------------------------------------------------------------ .env editing
@@ -596,8 +597,39 @@ async def console(request: Request) -> Response:
     return FileResponse(UI_DIR / "index.html")
 
 
+async def _signed_out() -> set[str]:
+    subs = await connections.all_status()
+    return {c["provider"] for c in subs if c["installed"] and c["logged_in"] is False}
+
+
 async def api_catalog(request: Request) -> JSONResponse:
-    return JSONResponse(catalog.catalog())
+    return JSONResponse(catalog.catalog(await _signed_out()))
+
+
+async def api_connections(request: Request) -> JSONResponse:
+    fresh = request.query_params.get("fresh") == "1"
+    return JSONResponse({"subscriptions": await connections.all_status(fresh), "apis": connections.api_keys()})
+
+
+async def api_connection_action(request: Request) -> JSONResponse:
+    key, action = request.path_params["key"], request.path_params["action"]
+    if key not in connections.CONNECTIONS:
+        return JSONResponse({"error": "unknown connection"}, status_code=404)
+    if action == "check":
+        return JSONResponse(await connections.status(key, fresh=True))
+    if action == "login":
+        try:
+            flow = await connections.start_login(key)
+        except OSError as e:
+            return JSONResponse({"error": redact(str(e))[:300]}, status_code=400)
+        return JSONResponse({"flow": flow, "connection": await connections.status(key)})
+    if action == "code":
+        body = await request.json()
+        return JSONResponse(await connections.send_code(key, body.get("code", "")))
+    if action == "cancel":
+        await connections.cancel_login(key)
+        return JSONResponse({"ok": True})
+    return JSONResponse({"error": "unknown action"}, status_code=404)
 
 
 async def api_conversations(request: Request) -> JSONResponse:
@@ -636,6 +668,8 @@ def create_app() -> Starlette:
         Route("/", index),
         Route("/console", console),
         Route("/api/catalog", api_catalog),
+        Route("/api/connections", api_connections),
+        Route("/api/connections/{key}/{action}", api_connection_action, methods=["POST"]),
         Route("/api/conversations", api_conversations, methods=["GET", "POST"]),
         Route("/api/conversations/{cid}", api_conversation, methods=["GET", "PATCH", "DELETE"]),
         Route("/api/status", api_status),

@@ -11,7 +11,7 @@ try:  # mcp 1.x
 except ModuleNotFoundError:  # mcp 2.x renamed FastMCP to MCPServer
     from mcp.server.mcpserver import Context, MCPServer as FastMCP
 
-from . import engine, runs, scrapers, templates
+from . import connections, engine, runs, scrapers, templates
 from .config import DOMAIN_KEYS, env, resolve_roster
 from .providers import credential_problem, known_providers, list_models
 
@@ -95,6 +95,8 @@ async def council_status() -> str:
     lines.append("  - Composio: " + (f"on, allowed tools: {', '.join(sorted(scrapers.composio_allowed()))}"
                                      if env("COMPOSIO_API_KEY") else "off"))
     lines.append("Cross examination by default: " + ("on" if env("COUNCIL_CROSS_EXAM") in ("1", "true", "yes", "on") else "off"))
+    lines.append("Subscriptions (each CLI logged in with its own plan) and API keys:")
+    lines += connections.summary_lines(await connections.all_status())
     lines.append("Providers understood: " + ", ".join(known_providers()))
     return "\n".join(lines)
 

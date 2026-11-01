@@ -24,8 +24,9 @@ super-council server
   |                    yfinance, SEC EDGAR, Google News, HN, Reddit, Apify
   v
 מושבים (seats), כל אחד מודל אחר:
-  claude_cli (המנוי) + דרך מפתח OpenRouter אחד: OpenAI, Kimi, GLM, DeepSeek, Nemotron
-  ועוד: openai, gemini, hf, perplexity, groq, cerebras, ollama מקומי ...
+  מנויים: claude_cli, codex_cli (ChatGPT), gemini_cli, cursor_cli
+  שער אחד, הרבה מעבדות: OpenRouter (OpenAI, Kimi, GLM, DeepSeek, Nemotron), Vercel AI Gateway
+  מפתחות ישירים: openai, anthropic, gemini, deepseek, moonshot, zai, nvidia, xai, ollama מקומי ...
 ```
 
 <div dir="rtl">
@@ -227,13 +228,50 @@ COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_M
 - /panel מריץ במקביל את סוכן הדיון של התחום ואת סוכן הנחיל, ואחר כך במקביל את בודק העובדות ואת ה red team. בסוף Claude Code כותב פסק דין אחד מכל הארבעה.
 - /verify מריץ את בודק העובדות ואת ה red team על הריצה האחרונה.
 
-## Claude על המנוי
+## מנויים ומפתחות ביחד
 
-המושב claude_cli מריץ את ה claude CLI המקומי במצב headless, אז הוא עובד על המנוי של מי שמחובר ל Claude Code במחשב הזה. אין צורך במפתח API, וזה עובד אותו דבר אצל כל אדם אחר שמשכפל את הריפו ומתחבר עם המנוי שלו.
+המועצה יודעת לעבוד בשתי שיטות, ועדיף לשלב אותן:
 
-- המועצה מסירה בכוונה את ANTHROPIC_API_KEY מהתהליך הבן, כדי שהחיוב לא יעבור בטעות מהמנוי ל API.
-- הקריאות רצות מתיקייה זמנית ריקה ועם דגל COUNCIL_NESTED, כך ש Claude בתוך המועצה לא יכול לקרוא למועצה שוב.
-- כל קריאה נספרת במגבלות המנוי. ברירת המחדל מריצה שתי קריאות Claude במקביל (COUNCIL_CLAUDE_CONCURRENCY).
+- מנוי שכבר יש לך. כל מושב כזה מריץ את ה CLI הרשמי של המעבדה במחשב שלך, מחובר לחשבון שלך, כמו ש T3 Code עושה. אין מפתח API ואין חיוב נוסף, השימוש נספר מול המנוי.
+- מפתח API. או מפתח שער אחד שמגיע להרבה מעבדות (OpenRouter, Vercel AI Gateway, Together, Hugging Face), או מפתח ישיר למעבדה אחת (OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, Qwen, Nemotron, Grok ועוד).
+
+| מנוי | מושב | התקנה | התחברות |
+|---|---|---|---|
+| Claude Pro או Max | claude_cli:sonnet | npm install -g @anthropic-ai/claude-code | claude auth login |
+| ChatGPT Plus, Pro או Business | codex_cli:default | npm install -g @openai/codex | codex login |
+| חשבון Google או Google AI Pro | gemini_cli:default | npm install -g @google/gemini-cli | מריצים gemini ובוחרים Login with Google |
+| Cursor Pro ומעלה | cursor_cli:auto | curl https://cursor.com/install -fsS &#124; bash | cursor-agent login |
+
+שלוש דרכים להתחבר:
+
+- בממשק: בצ'אט לוחצים חיבורים בתפריט הצד. רואים מה מותקן ומה מחובר, לוחצים התחברות וממשיכים בדפדפן, ומדביקים מפתחות API. מפתח נשמר ב .env ולא מוצג שוב.
+- בטרמינל: .venv/bin/python -m council.cli connect מראה את המצב, ו connect codex (או claude, gemini, cursor) פותח את ההתחברות של אותו כלי.
+- ב Claude Code: council_status מראה גם את המנויים ואת המפתחות.
+
+למה לשלב: מודלים מאותה מעבדה נוטים להסכים מאותן סיבות. בבורר המודלים יש בחירה מהירה בשם כל מה שיש לך, שבוחרת מושב אחד מכל משפחת מודלים שעובדת אצלך, קודם מנויים ואחר כך מפתחות. ככה Claude מהמנוי, GPT מ ChatGPT, Gemini מחשבון Google ו Kimi, GLM ו DeepSeek דרך OpenRouter יושבים באותה מועצה וסותרים אחד את השני. כל מושב מסומן בבורר: מנוי, API, שער או מקומי.
+
+הגנות במושבי מנוי:
+
+- המועצה מסירה מהתהליך הבן את מפתח ה API שהכלי היה מעדיף (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, CURSOR_API_KEY), כדי שהחיוב לא יעבור בטעות מהמנוי ל API.
+- כל קריאה רצה מתיקייה זמנית ריקה, במצב קריאה בלבד או ask, ועם דגל COUNCIL_NESTED, כך שמודל בתוך המועצה לא קורא קבצים בפרויקט ולא קורא למועצה שוב.
+- המועצה לא קוראת ולא שומרת את הטוקנים של הכלים. היא רק שואלת כל כלי אם הוא מחובר.
+- כל קריאה נספרת במגבלות המנוי. ברירת המחדל היא שתי קריאות במקביל לכל כלי (COUNCIL_CLAUDE_CONCURRENCY ו COUNCIL_CLI_CONCURRENCY).
+
+## לשתף עם אחרים
+
+הריפו בנוי כך שכל אחד יכול לשכפל אותו ולהשתמש בחשבונות שלו:
+
+```
+git clone https://github.com/yontanbe/super-council
+cd super-council
+bash scripts/setup.sh
+.venv/bin/python -m council.cli connect
+bash scripts/ui.sh
+```
+
+- כל אדם מחבר את המנויים והמפתחות שלו, במחשב שלו. שום דבר לא עובר דרך שרת משותף.
+- אל תשתפו מנוי אחד דרך שרת שאחרים משתמשים בו. תנאי השימוש של המנויים הם לשימוש אישי, ולשימוש של צוות או של מוצר צריך מפתחות API.
+- הריפו פרטי כרגע. כדי לשתף, הופכים אותו לציבורי ב GitHub או מוסיפים אנשים כ collaborators.
 
 ## שימוש
 
@@ -287,7 +325,8 @@ COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_M
 - שם מודל שגוי (404): מריצים /doctor ואז list_provider_models.
 - Reddit מחזיר 403: חוסם כתובות של שרתי ענן. מהמחשב הביתי זה בדרך כלל עובד, והמועצה ממשיכה בלעדיו.
 - תמליל ארוך: הכלי מחזיר תצוגה מקוצרת לבד. אפשר גם detail full או brief, או להגדיל את MAX_MCP_OUTPUT_TOKENS.
-- claude CLI not found: מתקינים Claude Code ומריצים claude פעם אחת להתחברות.
+- CLI not installed או not signed in: פותחים חיבורים בצ'אט, או מריצים .venv/bin/python -m council.cli connect, ומתקינים או מתחברים לפי מה שמופיע שם.
+- מושב מנוי נתקע או נכשל על מגבלת שימוש: המועצה ממשיכה בלעדיו. אפשר להוסיף מושב דרך מפתח API מאותה משפחה כגיבוי.
 
 ## אבטחה
 
