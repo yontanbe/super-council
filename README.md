@@ -62,17 +62,38 @@ bash scripts/setup.sh
 </div>
 
 ```
-COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/kimi-k2.6,openrouter:z-ai/glm-5.1,openrouter:deepseek/deepseek-v4-pro,openrouter:nvidia/nemotron-3-super-120b-a12b
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:@openai,openrouter:@kimi,openrouter:@glm,openrouter:@deepseek,openrouter:@nemotron
 ```
 
 <div dir="rtl">
 
-ב .env.example יש רשימה מוכנה של מודלים נוספים מכל משפחה (גרסאות זולות, גרסאות חושבות, גרסאות free), כך שהחלפת מושב היא עריכה אחת. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
+### תמיד הגרסה הכי חדשה
+
+openrouter:@kimi אומר הגרסה הכי חדשה של Kimi ב OpenRouter. המועצה קוראת את רשימת המודלים הציבורית של OpenRouter (בלי מפתח, נשמרת לשש שעות) ובוחרת לכל משפחה את דגם הדגל החדש ביותר. ככה כשיוצאת גרסה חדשה של GLM או DeepSeek היא נכנסת למועצה באותו יום, בלי לגעת ב .env. הריצה השמורה רושמת את המזהה המדויק שענה.
+
+- כינויים: @openai, @claude, @gemini, @kimi, @glm, @deepseek, @qwen, @grok, @nemotron, @mistral, @llama. עם ‎-fast מקבלים את הדגם הקטן והמהיר, למשל @glm-fast.
+- מה הם מצביעים עליו היום: .venv/bin/python -m council.cli models --latest, או list_provider_models עם latest ב Claude Code.
+- מזהה מדויק כמו openrouter:z-ai/glm-5.1 עדיין נועל גרסה אחת.
+- בצ'אט, בבורר המודלים, כל משפחה מראה את הגרסה החדשה שלה עם תאריך יציאה ומחיר, ודגם שיצא בחודש האחרון מסומן חדש.
+
+### שמונה מודלים בלחיצה אחת
+
+עם מפתח OpenRouter אחד, הבחירה המהירה המודלים החדשים בבורר מושיבה את דגם הדגל החדש ביותר משמונה משפחות שונות: OpenAI, Gemini, Claude, Kimi, GLM, DeepSeek, Qwen ו Grok. אם המנוי של Claude מחובר, Claude יושב דרך המנוי ולא דרך OpenRouter. המספר נקבע ב COUNCIL_LATEST_COUNT (בין 2 ל 12). אותו הרכב כשורה ב .env:
+
+</div>
+
+```
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:@openai,openrouter:@gemini,openrouter:@kimi,openrouter:@glm,openrouter:@deepseek,openrouter:@qwen,openrouter:@grok
+```
+
+<div dir="rtl">
+
+ב .env.example יש עוד דוגמאות. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה מושב דולג ולאן כל כינוי מצביע.
 
 | provider | משתנה | דוגמת מושב |
 |---|---|---|
 | claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
-| openrouter | OPENROUTER_API_KEY | openrouter:moonshotai/kimi-k2.6 |
+| openrouter | OPENROUTER_API_KEY | openrouter:@kimi או openrouter:moonshotai/kimi-k2.6 |
 | openai | OPENAI_API_KEY | openai:gpt-5.5 |
 | gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
 | hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
@@ -87,6 +108,7 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 </div>
 
 ```
+.venv/bin/python -m council.cli models --latest
 .venv/bin/python scripts/models.py openrouter
 .venv/bin/python -m council.cli doctor
 ```

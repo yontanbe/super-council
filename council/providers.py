@@ -375,12 +375,27 @@ def _mock_rich(seat: Seat, system: str, prompt: str) -> str:
 
 # ------------------------------------------------------------------ entry points
 
+async def _resolve(seat: Seat) -> Seat:
+    """openrouter:@kimi and friends -> the newest real model id."""
+    if not seat.model.startswith("@"):
+        return seat
+    from . import live_models
+
+    await live_models.ensure()
+    real = live_models.resolve_seat(seat)
+    if real.model.startswith("@"):
+        raise ProviderError(f"unknown model alias {seat.model} (aliases work with openrouter: @openai, @claude, "
+                            f"@gemini, @kimi, @glm, @deepseek, @qwen, @grok, @nemotron, add -fast for the small one)")
+    return real
+
+
 async def complete(
     seat: Seat, system: str, prompt: str, *, max_tokens: int | None = None, timeout: float | None = None
 ) -> str:
     max_tokens = max_tokens or env_int("COUNCIL_MAX_TOKENS", 4000)
     temperature = env_float("COUNCIL_TEMPERATURE", 0.6)
     timeout = timeout or env_int("COUNCIL_TIMEOUT", 240)
+    seat = await _resolve(seat)
     p = seat.provider
     if p == "mock":
         return await _mock(seat, system, prompt)
@@ -797,6 +812,7 @@ async def stream(seat: Seat, system: str, messages: list[dict], *, max_tokens: i
     max_tokens = max_tokens or env_int("COUNCIL_MAX_TOKENS", 4000)
     temperature = env_float("COUNCIL_TEMPERATURE", 0.6)
     timeout = timeout or env_int("COUNCIL_TIMEOUT", 240)
+    seat = await _resolve(seat)
     p = seat.provider
     if p == "mock":
         if seat.model == "fail":
@@ -844,8 +860,15 @@ async def _cursor_models() -> list[str]:
 
 
 async def list_models(provider: str) -> list[str]:
-    """Ask a provider which model ids the current key can use."""
+    """Ask a provider which model ids the current key can use. For openrouter
+    the public live list is used: text models only, newest first."""
     provider = provider.lower()
+    if provider == "openrouter":
+        from . import live_models
+
+        rows = await live_models.ensure()
+        if rows:
+            return [r["id"] for r in sorted(live_models.text_models(rows), key=lambda r: (-r["created"], r["id"]))]
     if provider == "claude_cli":
         return ["opus", "sonnet", "haiku"]
     if provider == "codex_cli":

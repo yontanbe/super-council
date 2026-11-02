@@ -45,7 +45,7 @@ bash scripts/ui.sh (or /ui) starts the web UI on http://127.0.0.1:8765. The main
 
 ## Adding or changing a model
 
-Edit COUNCIL_SEATS in .env (or COUNCIL_SEATS_STOCK and the other per domain lists). Format is provider:model, comma separated, and the order decides each seat role. The default uses one OpenRouter key for OpenAI, Kimi, GLM, DeepSeek and Nemotron. Use list_provider_models to get valid ids. Seats without credentials are skipped automatically. COUNCIL_SWARM_SEATS and COUNCIL_REVIEW_SEATS set the swarm workers and red team.
+Edit COUNCIL_SEATS in .env (or COUNCIL_SEATS_STOCK and the other per domain lists). Format is provider:model, comma separated, and the order decides each seat role. The default uses one OpenRouter key for OpenAI, Kimi, GLM, DeepSeek and Nemotron. Use list_provider_models to get valid ids. openrouter:@kimi (and @openai, @claude, @gemini, @glm, @deepseek, @qwen, @grok, @nemotron, @mistral, @llama, with -fast for the small model) always means the newest model of that family, resolved on every run from OpenRouter's live list; the saved run names the exact id. list_provider_models with latest true shows what each alias points at today. The chat picker has a Newest models quick pick that seats the newest flagship of 8 families with one key. Seats without credentials are skipped automatically. COUNCIL_SWARM_SEATS and COUNCIL_REVIEW_SEATS set the swarm workers and red team.
 
 Subscription seats run the official CLI of each lab with the plan of whoever is signed in on this machine: claude_cli (Claude), codex_cli (ChatGPT through Codex), gemini_cli (Gemini, Login with Google) and cursor_cli (Cursor). The council strips the matching API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, CURSOR_API_KEY) from the child process on purpose so billing does not silently move to the API. Show sign in state with council_status or python -m council.cli connect; the user signs in with python -m council.cli connect codex (or claude, gemini, cursor) or from Connections in the web UI. Never ask for or read their tokens.
 
@@ -63,6 +63,7 @@ API keys mix freely with subscriptions: gateways (openrouter, aigateway, togethe
 - council/templates.py: the five templates (fields, question builder, roles, verdict sections, evidence plan, privacy rules)
 - council/web.py: web UI server (JSON API, live events over SSE, chat jobs, conversations, .env editing with secrets write only)
 - council/chats.py: saved chat conversations; council/catalog.py: the model catalog behind the picker (via badge, mixed preset)
+- council/live_models.py: OpenRouter's live model list, newest flagship and fast model per family, @alias resolution
 - council/connections.py: sign in state and login flow for the subscription CLIs, and which API keys are set
 - ui/chat/: the chat page (index.html, chat.js, chat.css, i18n.js)
 - ui/: the console (index.html, app.js, md.js safe markdown renderer, banner.js, styles.css), no build step

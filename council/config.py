@@ -15,13 +15,15 @@ load_dotenv(ROOT / ".env")
 # One OpenRouter key opens several model families, so the default council is
 # Claude on the subscription plus OpenAI, Kimi, GLM, DeepSeek and Nemotron via
 # OpenRouter. Model ids move fast: check them with scripts/models.py openrouter.
+# @family means the newest flagship of that family on OpenRouter, resolved on
+# every run from the live model list (see live_models.py), so it never goes stale.
 DEFAULT_SEATS = (
     "claude_cli:sonnet,"
-    "openrouter:openai/gpt-5.5,"
-    "openrouter:moonshotai/kimi-k2.6,"
-    "openrouter:z-ai/glm-5.1,"
-    "openrouter:deepseek/deepseek-v4-pro,"
-    "openrouter:nvidia/nemotron-3-super-120b-a12b"
+    "openrouter:@openai,"
+    "openrouter:@kimi,"
+    "openrouter:@glm,"
+    "openrouter:@deepseek,"
+    "openrouter:@nemotron"
 )
 
 # Must match roles.DOMAINS (a test checks it). Kept here to avoid an import cycle.

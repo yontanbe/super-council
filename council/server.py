@@ -11,7 +11,7 @@ try:  # mcp 1.x
 except ModuleNotFoundError:  # mcp 2.x renamed FastMCP to MCPServer
     from mcp.server.mcpserver import Context, MCPServer as FastMCP
 
-from . import connections, engine, runs, scrapers, templates
+from . import connections, engine, live_models, runs, scrapers, templates
 from .config import DOMAIN_KEYS, env, resolve_roster
 from .providers import credential_problem, known_providers, list_models
 
@@ -95,6 +95,16 @@ async def council_status() -> str:
     lines.append("  - Composio: " + (f"on, allowed tools: {', '.join(sorted(scrapers.composio_allowed()))}"
                                      if env("COMPOSIO_API_KEY") else "off"))
     lines.append("Cross examination by default: " + ("on" if env("COUNCIL_CROSS_EXAM") in ("1", "true", "yes", "on") else "off"))
+    if any(s.model.startswith("@") for r in rosters.values() for s in list(r.seats) + list(r.swarm_seats)
+           + list(r.review_seats) + ([r.chair] if r.chair else [])):
+        await live_models.ensure()
+        lines.append("Model aliases resolve to the newest version on every run:")
+        seen = set()
+        for r in rosters.values():
+            for s in list(r.seats) + ([r.chair] if r.chair else []) + list(r.swarm_seats) + list(r.review_seats):
+                if s.model.startswith("@") and s.id not in seen:
+                    seen.add(s.id)
+                    lines.append(f"  - {s.id} -> {live_models.resolve_seat(s).id}")
     lines.append("Subscriptions (each CLI logged in with its own plan) and API keys:")
     lines += connections.summary_lines(await connections.all_status())
     lines.append("Providers understood: " + ", ".join(known_providers()))
@@ -331,9 +341,15 @@ async def composio_run(tool_slug: str, arguments_json: str = "{}") -> str:
 
 
 @mcp.tool()
-async def list_provider_models(provider: str) -> str:
-    """List the model ids a provider key can use, so you can fill COUNCIL_SEATS with current names."""
+async def list_provider_models(provider: str, latest: bool = False) -> str:
+    """List the model ids a provider key can use, so you can fill COUNCIL_SEATS with current names. For openrouter the
+    list is the live public one, newest first. latest true gives one line per family: the newest flagship and fast
+    model with release date and price, and the @alias that always points at it (for example openrouter:@kimi)."""
     _guard()
+    if latest:
+        await live_models.ensure()
+        return "Newest per family on OpenRouter (seat syntax openrouter:@family or openrouter:@family-fast):\n" + \
+            "\n".join(live_models.summary_lines())
     return "\n".join(await list_models(provider))
 
 

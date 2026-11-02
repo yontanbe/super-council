@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -27,7 +28,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__, catalog, chats, connections, engine, runs, scrapers, templates
+from . import __version__, catalog, chats, connections, engine, live_models, runs, scrapers, templates
 from .config import DOMAIN_KEYS, ROOT, env, env_bool, parse_seats, resolve_roster
 from .providers import OPENAI_COMPAT, credential_problem, known_providers, list_models, redact
 from .providers import stream as stream_model
@@ -603,6 +604,7 @@ async def _signed_out() -> set[str]:
 
 
 async def api_catalog(request: Request) -> JSONResponse:
+    await live_models.ensure(force=request.query_params.get("fresh") == "1")
     return JSONResponse(catalog.catalog(await _signed_out()))
 
 
@@ -686,7 +688,13 @@ def create_app() -> Starlette:
         Route("/api/runs/{name}", api_run_file),
         Mount("/ui", StaticFiles(directory=str(UI_DIR)), name="ui"),
     ]
-    app = Starlette(routes=routes)
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(live_models.ensure())  # newest model list, in the background
+        yield
+        task.cancel()
+
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.add_middleware(GuardMiddleware)
     return app
 

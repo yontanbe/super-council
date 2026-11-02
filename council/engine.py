@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
-from . import runs, scrapers
+from . import live_models, runs, scrapers
 from .config import DOMAIN_KEYS, Roster, Seat, env, env_bool, env_int, resolve_roster
 from .providers import ProviderError, complete, credential_problem, ping, redact
 from .roles import DOMAINS, Domain, Role
@@ -88,11 +88,20 @@ def roster(domain: str = "general", seats: list[Seat] | None = None,
                     "swarm": "chosen seats", "review": "chosen seats"})
     else:
         r = resolve_roster(domain_key(domain))
+    r = live_models.resolved_roster(r)
     active, skipped = _split(r.seats)
     if not active:
         why = "; ".join(f"{s.id}: {p}" for s, p in skipped) or "no seats configured"
         raise ProviderError(f"No usable seats for {r.domain}. {why}. Fill in .env (see .env.example).")
     return active, skipped, r
+
+
+async def _latest_if_needed(domain: str, seats, chair) -> None:
+    """Refresh the live model list before a run that uses aliases."""
+    r = resolve_roster(domain) if not seats else None
+    pool = list(seats or []) + [chair] if seats else list(r.seats) + [r.chair] + list(r.swarm_seats) + list(r.review_seats)
+    if any(s and s.model.startswith("@") for s in pool):
+        await live_models.ensure()
 
 
 def worker_roster(r: Roster, active: list[Seat]) -> list[Seat]:
@@ -543,6 +552,7 @@ async def debate_run(
     rounds = max(1, min(int(rounds), 4))
     if cross_exam is None:
         cross_exam = env_bool("COUNCIL_CROSS_EXAM", False)
+    await _latest_if_needed(rkey, seats, chair)
     active, skipped, r = roster(rkey, seats, chair)
     chair = pick_chair(active, r)
     words = env_int("COUNCIL_WORDS", 350)
@@ -726,6 +736,7 @@ async def swarm_run(
     in parallel across all models, then the chair merges the reports."""
     key, rkey, dom = resolve(domain)
     workers = max(2, min(int(workers), 24))
+    await _latest_if_needed(rkey, seats, chair)
     active, skipped, r = roster(rkey, seats, chair)
     chair = pick_chair(active, r)
     pool = worker_roster(r, active)

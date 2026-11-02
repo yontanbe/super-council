@@ -149,6 +149,7 @@ svg.i { width: 18px; height: 18px; flex: none; }
 .mrow .tag.chair { background: var(--accent-soft); color: var(--accent-2); }
 .mrow .mini { height: 24px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--surface); font-size: 12px; color: var(--muted); opacity: 0; }
 .mrow:hover .mini { opacity: 1; }
+.mrow:not(:hover):not(:focus-within) .mini { display: none; }
 .mrow .mini:hover { color: var(--text); border-color: var(--muted); }
 .pop .pf { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 10px; }
 .pop .pf .row { display: flex; align-items: center; gap: 8px; }
@@ -372,6 +373,9 @@ svg.i { width: 18px; height: 18px; flex: none; }
 .keyrow input { flex: 1; min-width: 0; height: 32px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--bg); padding: 0 10px; font: 13px var(--mono); outline: none; }
 .keyrow input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .tag { font-size: 11.5px; padding: 2px 7px; border-radius: 999px; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.tag.isnew { margin-inline-start: 6px; background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); font-weight: 600; vertical-align: 1px; }
+.mrow .meta { font-family: var(--font); color: var(--text-2); }
+.pb h6 .newest { margin-inline-start: 8px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--faint); }
 .tag.via.subscription { background: var(--accent-soft); color: var(--accent-2); }
 .tag.via.aggregator { background: color-mix(in srgb, var(--sky) 14%, transparent); color: var(--sky); }
 .tag.via.local { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }

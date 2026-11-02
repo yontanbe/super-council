@@ -194,28 +194,54 @@ function pickerHtml() {
     const sel = S.picked.includes(m.id), chair = S.picked.length > 1 && sel && (S.chair || S.picked[0]) === m.id;
     return `<div class="mrow ${sel ? "sel" : ""} ${m.ready ? "" : "off"}" data-act="toggle" data-id="${esc(m.id)}" role="option" aria-selected="${sel}">
       <span class="cb">${I.check}</span>${avatar(m.id, "lg")}
-      <span style="min-width:0"><div class="nm">${esc(m.name)}</div><div class="id">${esc(m.id)}</div></span>
+      <span style="min-width:0"><div class="nm">${esc(m.name)}${m.new ? `<span class="tag isnew">${t.isNew}</span>` : ""}</div><div class="id" title="${esc(m.id)}">${metaOf(m)}${esc(m.id)}</div></span>
       <span class="side">${chair ? `<span class="tag chair">${t.chair}</span>` : sel && S.picked.length > 1 ? `<button class="mini" data-act="chair" data-id="${esc(m.id)}">${t.setChair}</button>` : ""}
         <button class="mini" data-act="only" data-id="${esc(m.id)}">${t.only}</button>
         ${m.via && m.via !== "mock" ? `<span class="tag via ${m.via}">${esc(t.via[m.via] || m.via)}</span>` : ""}
         ${m.ready ? "" : `<span class="tag bad">${esc(notReady(m))}</span>`}</span></div>`;
   };
-  const groups = (S.catalog?.groups || []).map((g) => ({ label: g.label, models: g.models.filter(match) })).filter((g) => g.models.length);
+  const groups = (S.catalog?.groups || []).map((g) => ({ label: g.label, newest: g.newest, models: g.models.filter(match) })).filter((g) => g.models.length);
   const extra = S.extra.filter(match).slice(0, 150);
   const presets = (S.catalog?.presets || []).filter((p) => p.seats.length);
-  const pname = { mine: t.presetMine, council: t.presetCouncil, stock: t.presetStock, fast: t.presetFast };
+  const pname = { newest: t.presetNewest, mine: t.presetMine, council: t.presetCouncil, stock: t.presetStock, fast: t.presetFast };
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
   const providers = [...new Set((S.catalog?.models || []).map((m) => m.provider))].filter((p) => p !== "mock" && p !== "claude_cli");
   return `<div class="pop" role="dialog" aria-label="${esc(t.pickModels)}">
     <div class="ph"><div class="srch">${I.search}<input id="mq" placeholder="${esc(t.searchModels)}" value="${esc(S.ui.q)}" autocomplete="off"></div>
       <div class="presets">${presets.map((p) => `<button class="chip ${same(p.seats, S.picked) ? "on" : ""}" data-act="preset" data-key="${p.key}">${I.users}${esc(pname[p.key] || p.key)}<span class="n">${p.seats.length}</span></button>`).join("")}</div></div>
     <div class="pb" role="listbox" aria-multiselectable="true">
-      ${groups.map((g) => `<h6>${esc(g.label)}</h6>${g.models.map(row).join("")}`).join("")}
-      ${extra.length ? `<h6>${esc(S.extraFrom || "")}</h6>${extra.map(row).join("")}` : ""}
+      ${groups.map((g) => `<h6>${esc(g.label)}${g.newest ? `<span class="newest">${esc(t.newestIs(g.newest.name, monthOf(g.newest.created)))}</span>` : ""}</h6>${g.models.map(row).join("")}`).join("")}
+      ${extraGroups(extra).map((g) => `<h6>${esc(g.label)}</h6>${g.models.map(row).join("")}`).join("")}
     </div>
     <div class="pf"><div class="row"><span class="note">${S.picked.length ? esc(t.selected(S.picked.length)) : esc(t.chooseOne)}</span><button class="btn sm" data-act="conns">${I.plug}${t.connectAccounts}</button><button class="btn pri sm" data-act="picker">${t.done}</button></div>
-      <div class="more">${t.loadMore}<select id="prov">${providers.map((p) => `<option ${p === "openrouter" ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button class="btn sm" data-act="loadmore">${t.load}</button></div></div>
+      <div class="more">${t.loadMore}<select id="prov">${providers.map((p) => `<option ${p === "openrouter" ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button class="btn sm" data-act="loadmore">${t.load}</button><button class="ib sm" data-act="refreshcat" title="${esc(t.refreshList)}">${I.refresh}</button></div></div>
   </div>`;
+}
+function monthOf(ts) {
+  if (!ts) return "";
+  try { return new Date(ts * 1000).toLocaleDateString(S.lang === "he" ? "he-IL" : "en-US", { month: "short", year: "numeric" }); } catch { return ""; }
+}
+function metaOf(m) {
+  // Isolated runs so a Hebrew month and an LTR price never swap places.
+  const bits = [];
+  if (m.created) bits.push(`<bdi>${esc(monthOf(m.created))}</bdi>`);
+  if (m.price_in != null && m.price_out != null) bits.push(`<bdi dir="ltr" title="${esc(T().pricePer)}">$${+m.price_in.toFixed(2)} / $${+m.price_out.toFixed(2)}</bdi>`);
+  return bits.length ? `<span class="meta">${bits.join(" · ")} · </span>` : "";
+}
+// Live OpenRouter ids grouped by the lab that published them, newest first (the server sorts).
+const OWNER = { openai: "openai", anthropic: "claude", google: "google", moonshotai: "kimi", "z-ai": "glm", deepseek: "deepseek",
+  qwen: "qwen", "x-ai": "xai", nvidia: "nvidia", mistralai: "mistral", "meta-llama": "meta", perplexity: "perplexity" };
+function extraGroups(extra) {
+  if (!extra.length) return [];
+  const labels = Object.fromEntries((S.catalog?.groups || []).map((g) => [g.family, g.label]));
+  const by = new Map();
+  for (const m of extra) {
+    const fam = OWNER[(m.model.split("/")[0] || "").toLowerCase()] || "other";
+    const key = `${S.extraFrom} · ${labels[fam] || T().others}`;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(m);
+  }
+  return [...by].map(([label, models]) => ({ label, models }));
 }
 function notReady(m) {
   const t = T(), r = m.reason || "";
@@ -531,8 +557,8 @@ async function loadConns(fresh = false) {
   if (S.ui.conn) renderModal();
   if (!S.conv?.messages?.length) renderThread();
 }
-async function reloadCatalog() {
-  try { const cat = await api("/api/catalog"); S.catalog = cat; S.models.clear(); for (const m of cat.models) S.models.set(m.id, m); } catch { /* keep the old one */ }
+async function reloadCatalog(fresh = false) {
+  try { const cat = await api(`/api/catalog${fresh ? "?fresh=1" : ""}`); S.catalog = cat; S.models.clear(); for (const m of cat.models) S.models.set(m.id, m); } catch { /* keep the old one */ }
   renderTop();
 }
 function connCard(c) {
@@ -650,7 +676,10 @@ const ACT = {
     try {
       const r = await api(`/api/models?provider=${encodeURIComponent(prov)}`);
       const ready = (S.catalog.models.find((m) => m.provider === prov) || {}).ready ?? true;
-      S.extra = r.models.map((mid) => { const id = `${prov}:${mid}`; return S.models.get(id) || { id, provider: prov, model: mid, name: mid.split("/").pop(), family: "other", ready }; });
+      S.extra = r.models.filter((mid) => !S.models.has(`${prov}:${mid}`)).map((mid) => {
+        const id = `${prov}:${mid}`, fam = prov === "openrouter" ? OWNER[mid.split("/")[0]] || "other" : "other";
+        return { id, provider: prov, model: mid, name: mid.split("/").pop(), family: fam, via: viaOf(prov), ready };
+      });
       S.extraFrom = prov; toast(T().loaded(r.models.length, prov)); renderTop();
     } catch (e) { toast(e.message); }
   },
@@ -696,6 +725,7 @@ const ACT = {
   closemodal() { S.ui.tpl = null; S.ui.conn = false; renderModal(); },
   async conns() { S.ui.conn = true; S.ui.picker = false; renderTop(); closeDrawer(); renderModal(); await loadConns(true); pollConns(); },
   async refreshconns() { await loadConns(true); await reloadCatalog(); },
+  async refreshcat() { await reloadCatalog(true); toast(T().listUpdated); },
   async checkconn(el) {
     try { const c = await api(`/api/connections/${el.dataset.key}/check`, { json: {} }); const i = S.conns.subscriptions.findIndex((x) => x.key === c.key); S.conns.subscriptions[i] = c; } catch (e) { toast(e.message); }
     renderModal(); renderSidebar(); reloadCatalog();

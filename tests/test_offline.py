@@ -21,7 +21,7 @@ os.environ.update({
     "COUNCIL_CROSS_EXAM": "", "COUNCIL_MAX_OUTPUT_CHARS": "60000",
     "COUNCIL_SEARCH_PROVIDERS": "ddg",
     "TAVILY_API_KEY": "", "EXA_API_KEY": "", "COMPOSIO_API_KEY": "", "PERPLEXITY_API_KEY": "",
-    "OLLAMA_BASE_URL": "",
+    "OLLAMA_BASE_URL": "", "COUNCIL_LATEST": "off",
 })
 
 from council import config, edgar, engine, runs, scrapers  # noqa: E402
@@ -30,6 +30,9 @@ from council.providers import compat_info, credential_problem, redact  # noqa: E
 
 config.RUNS_DIR = Path(tempfile.mkdtemp(prefix="council-runs-"))
 config.CHATS_DIR = Path(tempfile.mkdtemp(prefix="council-chats-"))
+from council import live_models  # noqa: E402
+
+live_models.CACHE_PATH = Path(tempfile.mkdtemp(prefix="council-cache-")) / "models.json"
 logging.disable(logging.INFO)  # keep test output to ok lines
 
 
@@ -46,7 +49,8 @@ def test_default_openrouter_pack():
     assert s[0].id == "claude_cli:sonnet"
     ors = [x for x in s if x.provider == "openrouter"]
     assert len(ors) == 5
-    families = {x.model.split("/")[0] for x in ors}
+    assert [x.model for x in ors] == ["@openai", "@kimi", "@glm", "@deepseek", "@nemotron"]
+    families = {live_models.resolve_seat(x).model.split("/")[0] for x in ors}  # offline: the fallback ids
     assert families == {"openai", "moonshotai", "z-ai", "deepseek", "nvidia"}, families
 
 
@@ -948,6 +952,98 @@ def test_web_connections_routes():
         gem = next(m for m in cat["models"] if m["id"] == "gemini_cli:default")
         assert gem["via"] == "subscription" and gem["ready"] is False  # installed but not signed in
     connections._cache.clear()
+
+
+def _or_fixture() -> list[dict]:
+    """Rows shaped like OpenRouter /api/v1/models."""
+    import time as _t
+
+    now = int(_t.time())
+    day = 86400
+
+    def row(mid, name, age_days, pin="0.000001", pout="0.000004", out=("text",)):
+        return {"id": mid, "name": name, "created": now - age_days * day, "context_length": 200000,
+                "pricing": {"prompt": pin, "completion": pout},
+                "architecture": {"input_modalities": ["text"], "output_modalities": list(out)}}
+
+    return [
+        row("moonshotai/kimi-k2.6", "MoonshotAI: Kimi K2.6", 200), row("moonshotai/kimi-k3.1", "MoonshotAI: Kimi K3.1", 5),
+        row("z-ai/glm-5.1", "Z.ai: GLM 5.1", 300), row("z-ai/glm-5.2", "Z.ai: GLM 5.2", 20),
+        row("z-ai/glm-5.2-air", "Z.ai: GLM 5.2 Air", 20),
+        row("openai/gpt-6.1-terra", "OpenAI: GPT-6.1 Terra", 7), row("openai/gpt-6.1-terra-pro", "OpenAI: GPT-6.1 Terra Pro", 7),
+        row("openai/gpt-6.1-terra-batch", "OpenAI: GPT-6.1 Terra (batch)", 7), row("openai/gpt-6.1-mini", "OpenAI: GPT-6.1 Mini", 8),
+        row("openai/gpt-5.5", "OpenAI: GPT-5.5", 220), row("openai/gpt-image-2", "OpenAI: GPT Image 2", 1, out=("image",)),
+        row("openai/text-embedding-4", "OpenAI: Embedding 4", 2),
+        row("google/gemini-3.5-pro", "Google: Gemini 3.5 Pro", 30), row("google/gemini-3.5-flash", "Google: Gemini 3.5 Flash", 30),
+        row("anthropic/claude-sonnet-5.5", "Anthropic: Claude Sonnet 5.5", 40), row("deepseek/deepseek-v4.1", "DeepSeek: V4.1", 12),
+        row("deepseek/deepseek-v4.1-flash", "DeepSeek: V4.1 Flash", 12), row("qwen/qwen4-max", "Qwen: Qwen4 Max", 25),
+        row("x-ai/grok-5", "xAI: Grok 5", 50), row("nvidia/nemotron-3.5-ultra", "NVIDIA: Nemotron 3.5 Ultra", 3),
+        row("nvidia/nemotron-3.5-transcribe", "NVIDIA: Nemotron 3.5 Transcribe", 3),
+        row("particle-ai/particle-1", "Particle-1 (DeepSeek fine tune)", 4), row("moonshotai/kimi-k3.1:free", "Kimi K3.1 (free)", 5),
+        row("liquid/d1-latest", "LiquidAI: d1 Latest", 1),
+    ]
+
+
+def test_live_models_latest_by_family():
+    rows = live_models.normalize(_or_fixture())
+    ids = {r["id"] for r in live_models.text_models(rows)}
+    assert "openai/gpt-image-2" not in ids and "openai/gpt-6.1-terra-batch" not in ids
+    assert "openai/text-embedding-4" not in ids and "nvidia/nemotron-3.5-transcribe" not in ids
+    assert "moonshotai/kimi-k3.1:free" not in ids and "liquid/d1-latest" not in ids
+    fams = live_models.latest_by_family(rows)
+    assert fams["kimi"]["flagship"]["id"] == "moonshotai/kimi-k3.1"
+    assert fams["glm"]["flagship"]["id"] == "z-ai/glm-5.2" and fams["glm"]["fast"]["id"] == "z-ai/glm-5.2-air"
+    assert fams["openai"]["flagship"]["id"] == "openai/gpt-6.1-terra"  # base variant beats -pro of the same release
+    assert fams["openai"]["fast"]["id"] == "openai/gpt-6.1-mini"
+    assert fams["deepseek"]["fast"]["id"] == "deepseek/deepseek-v4.1-flash"
+    assert "other" not in fams and all(r["id"] != "particle-ai/particle-1" for f in fams.values() for r in f["all"])
+    assert fams["openai"]["flagship"]["price_in"] == 1.0 and fams["openai"]["flagship"]["price_out"] == 4.0
+    with _env(COUNCIL_LATEST_SKIP="terra$"):
+        assert live_models.latest_by_family(rows)["openai"]["flagship"]["id"] == "openai/gpt-6.1-terra-pro"
+
+
+async def test_aliases_and_newest_preset():
+    from council import catalog, providers
+    from council.config import Seat
+
+    live_models.set_rows([], save=False)
+    live_models._mem["rows"] = None
+    assert live_models.resolve_seat(Seat("openrouter", "@kimi")).model == live_models.FALLBACK["kimi"][0]  # offline
+    live_models.set_rows(live_models.normalize(_or_fixture()), save=False)
+    try:
+        assert live_models.resolve_seat(Seat("openrouter", "@kimi")).model == "moonshotai/kimi-k3.1"
+        assert live_models.resolve_seat(Seat("openrouter", "@glm-fast")).model == "z-ai/glm-5.2-air"
+        assert live_models.resolve_seat(Seat("openrouter", "@grok")).model == "x-ai/grok-5"
+        assert live_models.resolve_seat(Seat("openrouter", "@nope")).model == "@nope"
+        assert live_models.resolve_seat(Seat("openai", "gpt-5.5")).model == "gpt-5.5"
+        try:
+            await providers.complete(Seat("openrouter", "@nope"), "", "hi")
+            raise AssertionError("expected an alias error")
+        except providers.ProviderError as e:
+            assert "unknown model alias" in str(e)
+        newest = live_models.newest()
+        assert len(newest) == 8 and len({catalog.family(parse_seats(x)[0]) for x in newest}) == 8
+        assert newest[:3] == ["openrouter:openai/gpt-6.1-terra", "openrouter:google/gemini-3.5-pro",
+                              "openrouter:anthropic/claude-sonnet-5.5"]
+        with _env(OPENROUTER_API_KEY="or-test", COUNCIL_SEATS="openrouter:@kimi,openrouter:@glm,mock:alpha"):
+            c = catalog.catalog()
+            pre = {p["key"]: p for p in c["presets"]}
+            assert c["presets"][0]["key"] == "newest" and len(pre["newest"]["seats"]) == 8
+            # The local Claude CLI is installed and logged in here, so the plan takes the Claude seat.
+            if providers.credential_problem("claude_cli") is None:
+                assert "claude_cli:sonnet" in pre["newest"]["seats"] and pre["newest"]["chair"] == "claude_cli:sonnet"
+            assert pre["council"]["seats"][:2] == ["openrouter:moonshotai/kimi-k3.1", "openrouter:z-ai/glm-5.2"]
+            kimi = next(g for g in c["groups"] if g["family"] == "kimi")
+            assert kimi["newest"]["name"] == "Kimi K3.1" and kimi["models"][0]["id"] == "openrouter:moonshotai/kimi-k3.1"
+            assert kimi["models"][0]["new"] is True and kimi["models"][0]["created"] > 0
+            assert all(m["id"] != "openrouter:openai/gpt-5-mini" for m in c["models"])  # stale curated id dropped
+            assert len(pre["mine"]["seats"]) <= 8
+        with _env(COUNCIL_SEATS="openrouter:@kimi,mock:alpha", OPENROUTER_API_KEY="or-test"):
+            active, _, _ = engine.roster("general")
+            assert active[0].id == "openrouter:moonshotai/kimi-k3.1"  # the run and its transcript name the real model
+        assert (await providers.list_models("openrouter"))[0] == "nvidia/nemotron-3.5-ultra"  # newest first, text only
+    finally:
+        live_models._mem["rows"] = None
 
 
 if __name__ == "__main__":

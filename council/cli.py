@@ -43,6 +43,12 @@ async def _run(a: argparse.Namespace) -> None:
         await _connect(a.key)
         return
     if a.cmd == "models":
+        if a.latest:
+            from . import live_models
+
+            await live_models.ensure(force=True)
+            print("\n".join(live_models.summary_lines()))
+            return
         print("\n".join(await list_models(a.provider)))
         return
     if a.cmd == "templates":
@@ -125,7 +131,8 @@ def main() -> None:
         if name == "swarm":
             s.add_argument("--review", action="store_true")
     m = sub.add_parser("models")
-    m.add_argument("provider")
+    m.add_argument("provider", nargs="?", default="openrouter")
+    m.add_argument("--latest", action="store_true", help="newest flagship and fast model per family (OpenRouter)")
     cn = sub.add_parser("connect", help="show or sign in to Claude, ChatGPT (Codex), Gemini and Cursor plans")
     cn.add_argument("key", nargs="?", default="", choices=("", "claude", "codex", "gemini", "cursor"))
     d = sub.add_parser("doctor")
