@@ -21,7 +21,7 @@ os.environ.update({
     "COUNCIL_CROSS_EXAM": "", "COUNCIL_MAX_OUTPUT_CHARS": "60000",
     "COUNCIL_SEARCH_PROVIDERS": "ddg",
     "TAVILY_API_KEY": "", "EXA_API_KEY": "", "COMPOSIO_API_KEY": "", "PERPLEXITY_API_KEY": "",
-    "OLLAMA_BASE_URL": "",
+    "OLLAMA_BASE_URL": "", "COUNCIL_LATEST": "off",
 })
 
 from council import config, edgar, engine, runs, scrapers  # noqa: E402
@@ -29,6 +29,10 @@ from council.config import DEFAULT_SEATS, parse_seats, resolve_roster  # noqa: E
 from council.providers import compat_info, credential_problem, redact  # noqa: E402
 
 config.RUNS_DIR = Path(tempfile.mkdtemp(prefix="council-runs-"))
+config.CHATS_DIR = Path(tempfile.mkdtemp(prefix="council-chats-"))
+from council import live_models  # noqa: E402
+
+live_models.CACHE_PATH = Path(tempfile.mkdtemp(prefix="council-cache-")) / "models.json"
 logging.disable(logging.INFO)  # keep test output to ok lines
 
 
@@ -45,7 +49,8 @@ def test_default_openrouter_pack():
     assert s[0].id == "claude_cli:sonnet"
     ors = [x for x in s if x.provider == "openrouter"]
     assert len(ors) == 5
-    families = {x.model.split("/")[0] for x in ors}
+    assert [x.model for x in ors] == ["@openai", "@kimi", "@glm", "@deepseek", "@nemotron"]
+    families = {live_models.resolve_seat(x).model.split("/")[0] for x in ors}  # offline: the fallback ids
     assert families == {"openai", "moonshotai", "z-ai", "deepseek", "nvidia"}, families
 
 
@@ -361,7 +366,7 @@ def test_web_guard():
         assert c.post("/api/run", json={"mode": "doctor"}).status_code == 403  # no X-Council header
         assert c.get("/api/status", headers={"Host": "evil.example"}).status_code == 403
         assert c.get("/api/status", headers={"Origin": "https://evil.example"}).status_code == 403
-        assert c.get("/").status_code == 200 and "app.js" in c.get("/").text
+        assert c.get("/").status_code == 200 and "app.js" in c.get("/console").text
 
 
 def test_web_debate_job():
@@ -673,6 +678,372 @@ async def test_personal_template_never_runs_followup():
     assert "FOLLOW-UP" not in out
     name = next(r["name"] for r in runs.list_runs(100) if r.get("domain") == "personal")
     assert "FOLLOW-UP" not in runs.read_run(name, "", 10**7)
+
+
+# ------------------------------------------------------------------ chat page
+
+def test_think_filter_across_chunks():
+    from council.providers import _ThinkFilter
+
+    f = _ThinkFilter()
+    out = "".join(f.feed(c) for c in ["Hel", "lo <thi", "nk>hidden", " more</th", "ink> world", " a <", "b> c"]) + f.flush()
+    assert out == "Hello  world a <b> c", out
+
+
+async def test_stream_mock_and_cli_parser():
+    from council.providers import _cli_text, _flat_prompt, stream
+
+    chunks = [c async for c in stream(config.Seat("mock", "alpha"), "", [{"role": "user", "content": "Is tea healthy?"}])]
+    assert len(chunks) > 3 and "".join(chunks) == "[mock/alpha] mock reply to: Is tea healthy?"
+    ev = {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hi"}}}
+    assert _cli_text(ev) == ("Hi", "") and _cli_text({"type": "result", "result": "Hi"}) == ("", "Hi")
+    flat = _flat_prompt("SYS", [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+                                {"role": "user", "content": "c"}])
+    assert flat.startswith("SYS") and "Assistant: b" in flat and flat.endswith("User: c")
+
+
+async def test_debate_with_chosen_seats():
+    res = await engine.debate_run("Pick?", "general", 1, "", True, None, False, save=False,
+                                  seats=[config.Seat("mock", "x1"), config.Seat("mock", "x2")])
+    labels = {t.seat.label for t in res.rounds[0]}
+    assert labels == {"mock/x1", "mock/x2"}, labels  # COUNCIL_SEATS (alpha, beta...) is ignored
+
+
+def test_catalog_names_and_groups():
+    from council import catalog
+
+    name = lambda sid: catalog.display_name(parse_seats(sid)[0])
+    assert name("openrouter:openai/gpt-5.5") == "GPT-5.5" and name("openrouter:z-ai/glm-5.1") == "GLM-5.1"
+    assert name("claude_cli:sonnet") == "Claude Sonnet" and name("openrouter:moonshotai/kimi-k2.6") == "Kimi K2.6"
+    assert name("openrouter:deepseek/deepseek-v4-pro") == "DeepSeek V4 Pro"
+    c = catalog.catalog()
+    fams = [g["family"] for g in c["groups"]]
+    assert fams.index("claude") < fams.index("openai") < fams.index("kimi")
+    assert any(m["id"] == "mock:alpha" for m in c["models"])
+    keys = [p["key"] for p in c["presets"]]
+    assert "council" in keys and keys[0] == "mine", keys  # mock seats are ready, so the mixed preset leads
+    assert name("codex_cli:default") == "ChatGPT (Codex)" and name("cursor_cli:auto") == "Cursor Auto"
+    fam = lambda sid: catalog.family(parse_seats(sid)[0])
+    assert fam("codex_cli:gpt-5.5") == "openai" and fam("gemini_cli:default") == "google"
+    assert fam("cursor_cli:auto") == "cursor" and fam("cursor_cli:claude-4.5-sonnet") == "claude"
+    assert fam("moonshot:kimi-k2.6") == "kimi" and fam("zai:glm-5.1") == "glm"
+    assert [catalog.via(p) for p in ("codex_cli", "openrouter", "deepseek", "ollama")] == [
+        "subscription", "aggregator", "api", "local"]
+    # Mixed preset: subscriptions first, one seat per family, logged out seats excluded.
+    models = [catalog.entry(parse_seats(s)[0], "curated") for s in
+              ("openrouter:openai/gpt-5.5", "codex_cli:default", "openrouter:z-ai/glm-5.1", "zai:glm-5.1")]
+    for m in models:
+        m["ready"] = True
+    assert catalog.mixed(models) == ["codex_cli:default", "zai:glm-5.1"]
+    out = catalog.catalog(signed_out={"claude_cli"})
+    assert all(not m["ready"] and "signed in" in m["reason"] for m in out["models"] if m["provider"] == "claude_cli")
+
+
+def test_chats_store_and_history():
+    from council import chats
+
+    conv = chats.new(["mock:a"])
+    chats.add_message(conv["id"], {"role": "user", "content": "First question here\nmore"})
+    chats.add_message(conv["id"], {"role": "assistant", "kind": "council", "content": "Verdict text"})
+    chats.add_message(conv["id"], {"role": "assistant", "kind": "chat", "content": "", "status": "running"})
+    c = chats.load(conv["id"])
+    assert c["title"] == "First question here"
+    h = chats.history(c)
+    assert [t["role"] for t in h] == ["user", "assistant"] and h[1]["content"].startswith("(Council verdict)")
+    assert "EARLIER IN THIS CONVERSATION" in chats.context_block(c)
+    for bad in ("../x", "ABC", "12345678901z"):
+        try:
+            chats.load(bad)
+            raise AssertionError("bad id accepted")
+        except ValueError:
+            pass
+    assert chats.delete(conv["id"]) and not chats.delete(conv["id"])
+
+
+def _wait(c, jid):
+    import time
+
+    for _ in range(400):
+        snap = c.get(f"/api/run/{jid}").json()
+        if snap["status"] != "running":
+            return snap
+        time.sleep(0.03)
+    raise AssertionError("job did not finish")
+
+
+def test_web_chat_and_council_in_conversation():
+    h = {"X-Council": "1"}
+    with _env(COUNCIL_MOCK_SEARCH="1", COUNCIL_SEARCH_PROVIDERS="mockweb", COUNCIL_NEWS="0"), _client() as c:
+        assert "app.js" in c.get("/console").text and c.get("/").status_code == 200
+        r = c.post("/api/run", headers=h, json={"mode": "chat", "seat": "mock:alpha", "message": "Is tea healthy?",
+                                                 "search": "quick"})
+        snap = _wait(c, r.json()["id"])
+        kinds = [e["type"] for e in snap["events_list"]]
+        assert snap["status"] == "done" and "evidence" in kinds and "chat_start" in kinds and "delta" in kinds
+        text = "".join(e["text"] for e in snap["events_list"] if e["type"] == "delta")
+        assert text == snap["result"]["text"]
+        cid = snap["params"]["conversation_id"]
+        r2 = c.post("/api/run", headers=h, json={"mode": "debate", "seats": ["mock:beta", "mock:gamma"],
+                                                  "conversation_id": cid, "message": "And coffee?", "rounds": 1,
+                                                  "research": False, "cross_exam": False})
+        snap2 = _wait(c, r2.json()["id"])
+        assert snap2["status"] == "done", snap2
+        assert snap2["params"]["question"].startswith("And coffee?") and "EARLIER IN THIS CONVERSATION" in snap2["params"]["question"]
+        roster = next(e for e in snap2["events_list"] if e["type"] == "roster")
+        assert {s["seat"] for s in roster["seats"]} == {"mock:beta", "mock:gamma"}
+        conv = c.get(f"/api/conversations/{cid}").json()
+        assert [(m["role"], m.get("kind"), m.get("status")) for m in conv["messages"]] == [
+            ("user", None, None), ("assistant", "chat", "done"), ("user", None, None), ("assistant", "council", "done")]
+        assert conv["messages"][1]["content"] == text and conv["messages"][1]["sources"]
+        assert conv["messages"][3]["content"] and conv["messages"][3]["job_id"] == r2.json()["id"]
+        assert c.patch(f"/api/conversations/{cid}", headers=h, json={"title": "Tea"}).json()["title"] == "Tea"
+        assert any(x["id"] == cid for x in c.get("/api/conversations").json())
+        assert c.post("/api/run", headers=h, json={"mode": "debate", "seats": ["evil:x"], "message": "q"}).status_code == 400
+        assert c.post("/api/run", headers=h, json={"mode": "chat", "seat": "mock:a", "message": "q",
+                                                   "conversation_id": "ffffffffffff"}).status_code == 404
+        assert c.delete(f"/api/conversations/{cid}").status_code == 403  # no X-Council header
+        assert c.delete(f"/api/conversations/{cid}", headers=h).json()["ok"] is True
+        assert c.get("/api/catalog").json()["groups"]
+
+
+FAKE_CLI = r"""#!PYTHON
+import json, os, sys, time
+name = os.path.basename(sys.argv[0]); args = sys.argv[1:]
+log = os.environ["FAKE_LOG"]
+def out(o): print(json.dumps(o), flush=True)
+def record(stdin=""):
+    with open(log, "a") as f:
+        f.write(json.dumps({"name": name, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                            "keys": sorted(k for k in os.environ if k.endswith("_API_KEY")),
+                            "nested": os.environ.get("COUNCIL_NESTED")}) + "\n")
+mode = os.environ.get("FAKE_MODE", "ok")
+if name == "codex":
+    if args[:2] == ["login", "status"]:
+        print("Logged in using ChatGPT"); sys.exit(0)
+    if args[:1] == ["login"]:
+        print("Open https://auth.openai.com/codex/device?x=1 and enter ABCD-12345", flush=True); time.sleep(0.5); sys.exit(0)
+    record(sys.stdin.read())
+    out({"type": "thread.started", "thread_id": "t"}); out({"type": "turn.started"})
+    if mode == "fail":
+        out({"type": "turn.failed", "error": {"message": "usage limit reached"}}); sys.exit(1)
+    out({"type": "item.completed", "item": {"id": "r", "type": "reasoning", "text": "secret thoughts"}})
+    out({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": "Hello from Codex."}})
+    out({"type": "turn.completed", "usage": {}})
+elif name == "gemini":
+    record(sys.stdin.read())
+    out({"type": "init", "session_id": "s", "model": "gemini-2.5-pro"})
+    out({"type": "message", "role": "user", "content": "ignored"})
+    for part in ("Hello ", "from ", "Gemini."):
+        out({"type": "message", "role": "assistant", "content": part, "delta": True})
+    out({"type": "result", "status": "success", "stats": {}})
+elif name == "cursor-agent":
+    if args[:1] == ["status"]:
+        print("Logged in as dana@example.com"); sys.exit(0)
+    record()
+    out({"type": "system", "subtype": "init", "model": "auto"})
+    if mode == "partial":
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hello "}]}, "timestamp_ms": 1})
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Cursor."}]}, "timestamp_ms": 2})
+        out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hello Cursor."}]}, "timestamp_ms": 3, "model_call_id": "c"})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "Hello Cursor."})
+"""
+
+
+def _fake_clis(tmp: str) -> dict:
+    import stat
+    body = FAKE_CLI.replace("#!PYTHON", "#!" + sys.executable)
+    paths = {}
+    for n in ("codex", "gemini", "cursor-agent"):
+        path = Path(tmp) / n
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        paths[n] = str(path)
+    return {"CODEX_BIN": paths["codex"], "GEMINI_BIN": paths["gemini"], "CURSOR_BIN": paths["cursor-agent"],
+            "FAKE_LOG": str(Path(tmp) / "log.jsonl"), "OPENAI_API_KEY": "sk-fake-should-not-pass",
+            "GEMINI_API_KEY": "fake-gemini", "CURSOR_API_KEY": "fake-cursor", "OPENROUTER_API_KEY": "or-kept"}
+
+
+def _log(tmp: str) -> list[dict]:
+    import json
+    p = Path(tmp) / "log.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+async def test_subscription_cli_seats():
+    from council import providers
+    from council.config import Seat
+
+    async def run(seat, prompt="What is 2+2?"):
+        return "".join([c async for c in providers.stream(seat, "Be brief.", [{"role": "user", "content": prompt}])])
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp)):
+        assert providers.credential_problem("codex_cli") is None
+        assert await run(Seat("codex_cli", "gpt-5.5")) == "Hello from Codex."
+        assert await run(Seat("gemini_cli", "default")) == "Hello from Gemini."
+        assert await run(Seat("cursor_cli", "auto")) == "Hello Cursor."  # result event fallback
+        with _env(FAKE_MODE="partial"):
+            assert await run(Seat("cursor_cli", "auto")) == "Hello Cursor."  # partials, no duplicate
+        assert await providers.complete(Seat("gemini_cli", "default"), "sys", "q") == "Hello from Gemini."
+        with _env(FAKE_MODE="fail"):
+            try:
+                await run(Seat("codex_cli", "default"))
+                raise AssertionError("expected failure")
+            except providers.ProviderError as e:
+                assert "usage limit reached" in str(e)
+        log = _log(tmp)
+        codex, gem, cur = log[0], log[1], log[2]
+        assert codex["args"][:2] == ["exec", "--json"] and "read-only" in codex["args"] and codex["args"][-1] == "-"
+        assert ["-m", "gpt-5.5"] == codex["args"][codex["args"].index("-m"):codex["args"].index("-m") + 2]
+        assert "What is 2+2?" in codex["stdin"] and "Be brief." in codex["stdin"]
+        assert "-m" not in gem["args"] and gem["args"][:2] == ["-o", "stream-json"] and "2+2" in gem["stdin"]
+        assert "--mode" in cur["args"] and cur["args"][cur["args"].index("--mode") + 1] == "ask"
+        assert "2+2" in cur["args"][-1] and "--model" not in cur["args"]
+        for row in log:
+            assert row["nested"] == "1" and Path(row["cwd"]).resolve() != Path.cwd().resolve()
+        assert "OPENAI_API_KEY" not in codex["keys"] and "OPENROUTER_API_KEY" in codex["keys"]
+        assert "GEMINI_API_KEY" not in gem["keys"] and "CURSOR_API_KEY" not in cur["keys"]
+    with _env(CODEX_BIN="/nonexistent/codex-cli"):
+        assert "not installed" in providers.credential_problem("codex_cli")
+
+
+async def test_connections_status_and_login():
+    from council import connections
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp), GEMINI_CLI_HOME=tmp):
+        connections._cache.clear()
+        codex = await connections.status("codex", fresh=True)
+        assert codex["status"] == "connected" and codex["method"] == "chatgpt"
+        cur = await connections.status("cursor", fresh=True)
+        assert cur["status"] == "connected" and cur["account"] == "dana@example.com"
+        gem = await connections.status("gemini", fresh=True)
+        assert gem["status"] == "signed_out" and not gem["can_login_here"]
+        (Path(tmp) / ".gemini").mkdir()
+        (Path(tmp) / ".gemini" / "oauth_creds.json").write_text("{}")
+        assert (await connections.status("gemini", fresh=True))["status"] == "connected"
+        flow = await connections.start_login("codex")
+        assert flow["url"].startswith("https://auth.openai.com/") and flow["code"] == "ABCD-12345"
+        await connections._logins["codex"]["task"]
+        assert connections._logins["codex"]["state"] == "done"
+        rows = connections.api_keys()
+        assert {r["provider"] for r in rows} >= {"openrouter", "moonshot", "zai", "nvidia", "aigateway"}
+        assert all(set(r) == {"provider", "name", "key", "set", "url", "kind"} for r in rows)
+        assert next(r for r in rows if r["provider"] == "openrouter")["set"] is True
+    connections._cache.clear()
+    connections._logins.clear()
+
+
+def test_web_connections_routes():
+    from council import connections
+
+    with tempfile.TemporaryDirectory() as tmp, _env(**_fake_clis(tmp), GEMINI_CLI_HOME=tmp):
+        connections._cache.clear()
+        c = _client()
+        data = c.get("/api/connections").json()
+        keys = {s["key"]: s for s in data["subscriptions"]}
+        assert set(keys) == {"claude", "codex", "gemini", "cursor"} and keys["codex"]["status"] == "connected"
+        assert "sk-fake" not in str(data) and "or-kept" not in str(data)
+        assert c.post("/api/connections/codex/check").status_code == 403  # no X-Council header
+        h = {"X-Council": "1"}
+        assert c.post("/api/connections/codex/check", headers=h).json()["status"] == "connected"
+        assert c.post("/api/connections/nope/check", headers=h).status_code == 404
+        r = c.post("/api/connections/gemini/login", headers=h).json()
+        assert r["flow"]["state"] == "terminal"
+        cat = c.get("/api/catalog").json()
+        gem = next(m for m in cat["models"] if m["id"] == "gemini_cli:default")
+        assert gem["via"] == "subscription" and gem["ready"] is False  # installed but not signed in
+    connections._cache.clear()
+
+
+def _or_fixture() -> list[dict]:
+    """Rows shaped like OpenRouter /api/v1/models."""
+    import time as _t
+
+    now = int(_t.time())
+    day = 86400
+
+    def row(mid, name, age_days, pin="0.000001", pout="0.000004", out=("text",)):
+        return {"id": mid, "name": name, "created": now - age_days * day, "context_length": 200000,
+                "pricing": {"prompt": pin, "completion": pout},
+                "architecture": {"input_modalities": ["text"], "output_modalities": list(out)}}
+
+    return [
+        row("moonshotai/kimi-k2.6", "MoonshotAI: Kimi K2.6", 200), row("moonshotai/kimi-k3.1", "MoonshotAI: Kimi K3.1", 5),
+        row("z-ai/glm-5.1", "Z.ai: GLM 5.1", 300), row("z-ai/glm-5.2", "Z.ai: GLM 5.2", 20),
+        row("z-ai/glm-5.2-air", "Z.ai: GLM 5.2 Air", 20),
+        row("openai/gpt-6.1-terra", "OpenAI: GPT-6.1 Terra", 7), row("openai/gpt-6.1-terra-pro", "OpenAI: GPT-6.1 Terra Pro", 7),
+        row("openai/gpt-6.1-terra-batch", "OpenAI: GPT-6.1 Terra (batch)", 7), row("openai/gpt-6.1-mini", "OpenAI: GPT-6.1 Mini", 8),
+        row("openai/gpt-5.5", "OpenAI: GPT-5.5", 220), row("openai/gpt-image-2", "OpenAI: GPT Image 2", 1, out=("image",)),
+        row("openai/text-embedding-4", "OpenAI: Embedding 4", 2),
+        row("google/gemini-3.5-pro", "Google: Gemini 3.5 Pro", 30), row("google/gemini-3.5-flash", "Google: Gemini 3.5 Flash", 30),
+        row("anthropic/claude-sonnet-5.5", "Anthropic: Claude Sonnet 5.5", 40), row("deepseek/deepseek-v4.1", "DeepSeek: V4.1", 12),
+        row("deepseek/deepseek-v4.1-flash", "DeepSeek: V4.1 Flash", 12), row("qwen/qwen4-max", "Qwen: Qwen4 Max", 25),
+        row("x-ai/grok-5", "xAI: Grok 5", 50), row("nvidia/nemotron-3.5-ultra", "NVIDIA: Nemotron 3.5 Ultra", 3),
+        row("nvidia/nemotron-3.5-transcribe", "NVIDIA: Nemotron 3.5 Transcribe", 3),
+        row("particle-ai/particle-1", "Particle-1 (DeepSeek fine tune)", 4), row("moonshotai/kimi-k3.1:free", "Kimi K3.1 (free)", 5),
+        row("liquid/d1-latest", "LiquidAI: d1 Latest", 1),
+    ]
+
+
+def test_live_models_latest_by_family():
+    rows = live_models.normalize(_or_fixture())
+    ids = {r["id"] for r in live_models.text_models(rows)}
+    assert "openai/gpt-image-2" not in ids and "openai/gpt-6.1-terra-batch" not in ids
+    assert "openai/text-embedding-4" not in ids and "nvidia/nemotron-3.5-transcribe" not in ids
+    assert "moonshotai/kimi-k3.1:free" not in ids and "liquid/d1-latest" not in ids
+    fams = live_models.latest_by_family(rows)
+    assert fams["kimi"]["flagship"]["id"] == "moonshotai/kimi-k3.1"
+    assert fams["glm"]["flagship"]["id"] == "z-ai/glm-5.2" and fams["glm"]["fast"]["id"] == "z-ai/glm-5.2-air"
+    assert fams["openai"]["flagship"]["id"] == "openai/gpt-6.1-terra"  # base variant beats -pro of the same release
+    assert fams["openai"]["fast"]["id"] == "openai/gpt-6.1-mini"
+    assert fams["deepseek"]["fast"]["id"] == "deepseek/deepseek-v4.1-flash"
+    assert "other" not in fams and all(r["id"] != "particle-ai/particle-1" for f in fams.values() for r in f["all"])
+    assert fams["openai"]["flagship"]["price_in"] == 1.0 and fams["openai"]["flagship"]["price_out"] == 4.0
+    with _env(COUNCIL_LATEST_SKIP="terra$"):
+        assert live_models.latest_by_family(rows)["openai"]["flagship"]["id"] == "openai/gpt-6.1-terra-pro"
+
+
+async def test_aliases_and_newest_preset():
+    from council import catalog, providers
+    from council.config import Seat
+
+    live_models.set_rows([], save=False)
+    live_models._mem["rows"] = None
+    assert live_models.resolve_seat(Seat("openrouter", "@kimi")).model == live_models.FALLBACK["kimi"][0]  # offline
+    live_models.set_rows(live_models.normalize(_or_fixture()), save=False)
+    try:
+        assert live_models.resolve_seat(Seat("openrouter", "@kimi")).model == "moonshotai/kimi-k3.1"
+        assert live_models.resolve_seat(Seat("openrouter", "@glm-fast")).model == "z-ai/glm-5.2-air"
+        assert live_models.resolve_seat(Seat("openrouter", "@grok")).model == "x-ai/grok-5"
+        assert live_models.resolve_seat(Seat("openrouter", "@nope")).model == "@nope"
+        assert live_models.resolve_seat(Seat("openai", "gpt-5.5")).model == "gpt-5.5"
+        try:
+            await providers.complete(Seat("openrouter", "@nope"), "", "hi")
+            raise AssertionError("expected an alias error")
+        except providers.ProviderError as e:
+            assert "unknown model alias" in str(e)
+        newest = live_models.newest()
+        assert len(newest) == 8 and len({catalog.family(parse_seats(x)[0]) for x in newest}) == 8
+        assert newest[:3] == ["openrouter:openai/gpt-6.1-terra", "openrouter:google/gemini-3.5-pro",
+                              "openrouter:anthropic/claude-sonnet-5.5"]
+        with _env(OPENROUTER_API_KEY="or-test", COUNCIL_SEATS="openrouter:@kimi,openrouter:@glm,mock:alpha"):
+            c = catalog.catalog()
+            pre = {p["key"]: p for p in c["presets"]}
+            assert c["presets"][0]["key"] == "newest" and len(pre["newest"]["seats"]) == 8
+            # The local Claude CLI is installed and logged in here, so the plan takes the Claude seat.
+            if providers.credential_problem("claude_cli") is None:
+                assert "claude_cli:sonnet" in pre["newest"]["seats"] and pre["newest"]["chair"] == "claude_cli:sonnet"
+            assert pre["council"]["seats"][:2] == ["openrouter:moonshotai/kimi-k3.1", "openrouter:z-ai/glm-5.2"]
+            kimi = next(g for g in c["groups"] if g["family"] == "kimi")
+            assert kimi["newest"]["name"] == "Kimi K3.1" and kimi["models"][0]["id"] == "openrouter:moonshotai/kimi-k3.1"
+            assert kimi["models"][0]["new"] is True and kimi["models"][0]["created"] > 0
+            assert all(m["id"] != "openrouter:openai/gpt-5-mini" for m in c["models"])  # stale curated id dropped
+            assert len(pre["mine"]["seats"]) <= 8
+        with _env(COUNCIL_SEATS="openrouter:@kimi,mock:alpha", OPENROUTER_API_KEY="or-test"):
+            active, _, _ = engine.roster("general")
+            assert active[0].id == "openrouter:moonshotai/kimi-k3.1"  # the run and its transcript name the real model
+        assert (await providers.list_models("openrouter"))[0] == "nvidia/nemotron-3.5-ultra"  # newest first, text only
+    finally:
+        live_models._mem["rows"] = None
 
 
 if __name__ == "__main__":

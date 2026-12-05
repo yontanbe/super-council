@@ -28,7 +28,7 @@ Subagents in .claude/agents each drive the council in one way: council-researche
 
 ## Web UI
 
-bash scripts/ui.sh (or /ui) starts a terminal style console on http://127.0.0.1:8765. It has a command line (plain text runs a debate, / commands with autocomplete), forms for the five templates with a live command and prompt preview, and a live view of every mode: the seats table, transcript, cross examination, confidence, swarm board, evidence and log. It also has run history, a roster and keys editor, and a health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
+bash scripts/ui.sh (or /ui) starts the web UI on http://127.0.0.1:8765. The main page is a chat in the style of ChatGPT and Claude. A model picker sits at the top: one model gives a direct streaming chat, several models give a council run (debate, swarm or deep) with exactly those seats. Conversations are saved in chats/ (gitignored). The terminal style console is at /console. It has a command line (plain text runs a debate, / commands with autocomplete), forms for the five templates with a live command and prompt preview, and a live view of every mode: the seats table, transcript, cross examination, confidence, swarm board, evidence and log. It also has run history, a roster and keys editor, and a health check. It listens on 127.0.0.1 only. Start it in the background when the user asks to see the council.
 
 ## Rules
 
@@ -45,9 +45,11 @@ bash scripts/ui.sh (or /ui) starts a terminal style console on http://127.0.0.1:
 
 ## Adding or changing a model
 
-Edit COUNCIL_SEATS in .env (or COUNCIL_SEATS_STOCK and the other per domain lists). Format is provider:model, comma separated, and the order decides each seat role. The default uses one OpenRouter key for OpenAI, Kimi, GLM, DeepSeek and Nemotron. Use list_provider_models to get valid ids. Seats without credentials are skipped automatically. COUNCIL_SWARM_SEATS and COUNCIL_REVIEW_SEATS set the swarm workers and red team.
+Edit COUNCIL_SEATS in .env (or COUNCIL_SEATS_STOCK and the other per domain lists). Format is provider:model, comma separated, and the order decides each seat role. The default uses one OpenRouter key for OpenAI, Kimi, GLM, DeepSeek and Nemotron. Use list_provider_models to get valid ids. openrouter:@kimi (and @openai, @claude, @gemini, @glm, @deepseek, @qwen, @grok, @nemotron, @mistral, @llama, with -fast for the small model) always means the newest model of that family, resolved on every run from OpenRouter's live list; the saved run names the exact id. list_provider_models with latest true shows what each alias points at today. The chat picker has a Newest models quick pick that seats the newest flagship of 8 families with one key. Seats without credentials are skipped automatically. COUNCIL_SWARM_SEATS and COUNCIL_REVIEW_SEATS set the swarm workers and red team.
 
-Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses the logged in subscription. The council strips ANTHROPIC_API_KEY from that child process on purpose so billing does not silently move to the API.
+Subscription seats run the official CLI of each lab with the plan of whoever is signed in on this machine: claude_cli (Claude), codex_cli (ChatGPT through Codex), gemini_cli (Gemini, Login with Google) and cursor_cli (Cursor). The council strips the matching API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, CURSOR_API_KEY) from the child process on purpose so billing does not silently move to the API. Show sign in state with council_status or python -m council.cli connect; the user signs in with python -m council.cli connect codex (or claude, gemini, cursor) or from Connections in the web UI. Never ask for or read their tokens.
+
+API keys mix freely with subscriptions: gateways (openrouter, aigateway, together, hf) reach many labs with one key, direct providers (openai, anthropic, gemini, deepseek, moonshot, zai, dashscope, nvidia, xai and more) reach one. The best council mixes families: for example claude_cli, codex_cli and gemini_cli plus Kimi, GLM and DeepSeek through OpenRouter.
 
 ## Layout
 
@@ -59,7 +61,11 @@ Claude runs through the local claude CLI (seat claude_cli:sonnet), which uses th
 - council/edgar.py: SEC EDGAR filings and annual figures
 - council/runs.py: saving, listing and reading runs
 - council/templates.py: the five templates (fields, question builder, roles, verdict sections, evidence plan, privacy rules)
-- council/web.py: web UI server (JSON API, live events over SSE, .env editing with secrets write only)
+- council/web.py: web UI server (JSON API, live events over SSE, chat jobs, conversations, .env editing with secrets write only)
+- council/chats.py: saved chat conversations; council/catalog.py: the model catalog behind the picker (via badge, mixed preset)
+- council/live_models.py: OpenRouter's live model list, newest flagship and fast model per family, @alias resolution
+- council/connections.py: sign in state and login flow for the subscription CLIs, and which API keys are set
+- ui/chat/: the chat page (index.html, chat.js, chat.css, i18n.js)
 - ui/: the console (index.html, app.js, md.js safe markdown renderer, banner.js, styles.css), no build step
 - .claude/agents: council subagents; .claude/commands: slash commands
 - council/roles.py: role presets per domain

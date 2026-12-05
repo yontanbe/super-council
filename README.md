@@ -2,6 +2,8 @@
 
 # מועצת העל (Super Council)
 
+עמוד הסבר עם צילומי מסך, בעברית ובאנגלית: https://yontanbe.github.io/super-council/
+
 מועצה של כמה מודלי AI שונים שעובדים יחד על אותה שאלה: מחקר מניות, השקעות ארוכות טווח, בדיקת רעיונות למוצר ושאלות מחקר כלליות. כל מודל מקבל תפקיד אחר, הם קוראים אחד את השני, חוקרים אחד את השני בשאלות ישירות, מתווכחים, ובסוף יש סינתזה. את הכל אתה רואה ומנהל דרך Claude Code.
 
 ## איך זה עובד
@@ -24,8 +26,9 @@ super-council server
   |                    yfinance, SEC EDGAR, Google News, HN, Reddit, Apify
   v
 מושבים (seats), כל אחד מודל אחר:
-  claude_cli (המנוי) + דרך מפתח OpenRouter אחד: OpenAI, Kimi, GLM, DeepSeek, Nemotron
-  ועוד: openai, gemini, hf, perplexity, groq, cerebras, ollama מקומי ...
+  מנויים: claude_cli, codex_cli (ChatGPT), gemini_cli, cursor_cli
+  שער אחד, הרבה מעבדות: OpenRouter (OpenAI, Kimi, GLM, DeepSeek, Nemotron), Vercel AI Gateway
+  מפתחות ישירים: openai, anthropic, gemini, deepseek, moonshot, zai, nvidia, xai, ollama מקומי ...
 ```
 
 <div dir="rtl">
@@ -61,17 +64,38 @@ bash scripts/setup.sh
 </div>
 
 ```
-COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/kimi-k2.6,openrouter:z-ai/glm-5.1,openrouter:deepseek/deepseek-v4-pro,openrouter:nvidia/nemotron-3-super-120b-a12b
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:@openai,openrouter:@kimi,openrouter:@glm,openrouter:@deepseek,openrouter:@nemotron
 ```
 
 <div dir="rtl">
 
-ב .env.example יש רשימה מוכנה של מודלים נוספים מכל משפחה (גרסאות זולות, גרסאות חושבות, גרסאות free), כך שהחלפת מושב היא עריכה אחת. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה.
+### תמיד הגרסה הכי חדשה
+
+openrouter:@kimi אומר הגרסה הכי חדשה של Kimi ב OpenRouter. המועצה קוראת את רשימת המודלים הציבורית של OpenRouter (בלי מפתח, נשמרת לשש שעות) ובוחרת לכל משפחה את דגם הדגל החדש ביותר. ככה כשיוצאת גרסה חדשה של GLM או DeepSeek היא נכנסת למועצה באותו יום, בלי לגעת ב .env. הריצה השמורה רושמת את המזהה המדויק שענה.
+
+- כינויים: @openai, @claude, @gemini, @kimi, @glm, @deepseek, @qwen, @grok, @nemotron, @mistral, @llama. עם ‎-fast מקבלים את הדגם הקטן והמהיר, למשל @glm-fast.
+- מה הם מצביעים עליו היום: .venv/bin/python -m council.cli models --latest, או list_provider_models עם latest ב Claude Code.
+- מזהה מדויק כמו openrouter:z-ai/glm-5.1 עדיין נועל גרסה אחת.
+- בצ'אט, בבורר המודלים, כל משפחה מראה את הגרסה החדשה שלה עם תאריך יציאה ומחיר, ודגם שיצא בחודש האחרון מסומן חדש.
+
+### שמונה מודלים בלחיצה אחת
+
+עם מפתח OpenRouter אחד, הבחירה המהירה המודלים החדשים בבורר מושיבה את דגם הדגל החדש ביותר משמונה משפחות שונות: OpenAI, Gemini, Claude, Kimi, GLM, DeepSeek, Qwen ו Grok. אם המנוי של Claude מחובר, Claude יושב דרך המנוי ולא דרך OpenRouter. המספר נקבע ב COUNCIL_LATEST_COUNT (בין 2 ל 12). אותו הרכב כשורה ב .env:
+
+</div>
+
+```
+COUNCIL_SEATS=claude_cli:sonnet,openrouter:@openai,openrouter:@gemini,openrouter:@kimi,openrouter:@glm,openrouter:@deepseek,openrouter:@qwen,openrouter:@grok
+```
+
+<div dir="rtl">
+
+ב .env.example יש עוד דוגמאות. מושב בלי מפתח מדולג אוטומטית, ו council_status אומר לך למה מושב דולג ולאן כל כינוי מצביע.
 
 | provider | משתנה | דוגמת מושב |
 |---|---|---|
 | claude_cli | בלי מפתח, המנוי | claude_cli:sonnet |
-| openrouter | OPENROUTER_API_KEY | openrouter:moonshotai/kimi-k2.6 |
+| openrouter | OPENROUTER_API_KEY | openrouter:@kimi או openrouter:moonshotai/kimi-k2.6 |
 | openai | OPENAI_API_KEY | openai:gpt-5.5 |
 | gemini | GEMINI_API_KEY | gemini:gemini-2.5-pro |
 | hf | HF_TOKEN | hf:Qwen/Qwen3-235B-A22B-Instruct-2507 |
@@ -86,6 +110,7 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 </div>
 
 ```
+.venv/bin/python -m council.cli models --latest
 .venv/bin/python scripts/models.py openrouter
 .venv/bin/python -m council.cli doctor
 ```
@@ -147,6 +172,29 @@ COUNCIL_SEATS=claude_cli:sonnet,openrouter:openai/gpt-5.5,openrouter:moonshotai/
 |---|---|
 | ![בחירת עומק](docs/screenshots/research-depth.png) | ![חיפוש על פערים](docs/screenshots/research-gap-search.png) |
 
+## ממשק צ'אט
+
+הדף הראשי (http://127.0.0.1:8765) הוא צ'אט בסגנון ChatGPT ו Claude. בוחרים מודלים מלמעלה:
+
+- מודל אחד: צ'אט רגיל ומהיר איתו, עם תשובה שנכתבת בזמן אמת.
+- כמה מודלים: השאלה הולכת למועצה של בדיוק המודלים האלה, במצב דיון, נחיל או עמוק, ובסוף מגיע פסק דין.
+
+מה יש בדף:
+
+- **בוחר המודלים:** חיפוש, קבוצות לפי משפחה (Claude, OpenAI, Kimi, GLM, DeepSeek, Nemotron, Gemini ועוד), בחירות מהירות (המועצה הרגילה, מועצת מניות, מהיר וזול), בחירת יושב ראש, וטעינה של כל המודלים של ספק.
+- **שורת השאלה:** חיפוש ברשת עם עומק, מצב המועצה, חקירה צולבת, וכפתור תבניות שפותח את חמש התבניות כטופס.
+- **תשובה של מודל אחד:** כוללת מקורות וכפתור לשאול את המועצה על אותה שאלה.
+- **תשובה של מועצה:** כרטיס שמראה בזמן אמת מי חושב, ואחר כך את פסק הדין, המספרים שלא אומתו, ולחיצה אחת לתשובות של כל מודל, לחקירה הצולבת, לביטחון ולמקורות.
+- **צ'אטים:** נשמרים בתיקייה chats במחשב שלך, עם חיפוש, שינוי שם ומחיקה. שאלת המשך מקבלת את ההקשר של השיחה.
+- **שפה ותצוגה:** עברית מימין לשמאל או אנגלית במתג, ערכה בהירה וכהה, והתאמה לטלפון.
+- **הקונסולה:** נשארה, ונפתחת מהקישור בצד או בכתובת /console.
+
+| | |
+|---|---|
+| ![צ'אט](docs/screenshots/chat-home.png) | ![בוחר מודלים](docs/screenshots/chat-model-picker.png) |
+| ![תשובה בזמן אמת](docs/screenshots/chat-streaming.png) | ![מועצה בזמן אמת](docs/screenshots/chat-council-live.png) |
+| ![פסק דין](docs/screenshots/chat-council-verdict.png) | ![עברית במצב כהה](docs/screenshots/chat-hebrew-dark.png) |
+
 ## קונסולה
 
 ממשק בסגנון טרמינל שמראה כל מצב של המועצה בזמן אמת. יש בו שורת סטטוס, עץ ניווט, חלונות, ושורת פקודה בתחתית. כותבים שאלה ולוחצים Enter, והמועצה מתכנסת. שורה שמתחילה ב / היא פקודה, עם השלמה אוטומטית והיסטוריה.
@@ -204,13 +252,50 @@ COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_M
 - /panel מריץ במקביל את סוכן הדיון של התחום ואת סוכן הנחיל, ואחר כך במקביל את בודק העובדות ואת ה red team. בסוף Claude Code כותב פסק דין אחד מכל הארבעה.
 - /verify מריץ את בודק העובדות ואת ה red team על הריצה האחרונה.
 
-## Claude על המנוי
+## מנויים ומפתחות ביחד
 
-המושב claude_cli מריץ את ה claude CLI המקומי במצב headless, אז הוא עובד על המנוי של מי שמחובר ל Claude Code במחשב הזה. אין צורך במפתח API, וזה עובד אותו דבר אצל כל אדם אחר שמשכפל את הריפו ומתחבר עם המנוי שלו.
+המועצה יודעת לעבוד בשתי שיטות, ועדיף לשלב אותן:
 
-- המועצה מסירה בכוונה את ANTHROPIC_API_KEY מהתהליך הבן, כדי שהחיוב לא יעבור בטעות מהמנוי ל API.
-- הקריאות רצות מתיקייה זמנית ריקה ועם דגל COUNCIL_NESTED, כך ש Claude בתוך המועצה לא יכול לקרוא למועצה שוב.
-- כל קריאה נספרת במגבלות המנוי. ברירת המחדל מריצה שתי קריאות Claude במקביל (COUNCIL_CLAUDE_CONCURRENCY).
+- מנוי שכבר יש לך. כל מושב כזה מריץ את ה CLI הרשמי של המעבדה במחשב שלך, מחובר לחשבון שלך, כמו ש T3 Code עושה. אין מפתח API ואין חיוב נוסף, השימוש נספר מול המנוי.
+- מפתח API. או מפתח שער אחד שמגיע להרבה מעבדות (OpenRouter, Vercel AI Gateway, Together, Hugging Face), או מפתח ישיר למעבדה אחת (OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, Qwen, Nemotron, Grok ועוד).
+
+| מנוי | מושב | התקנה | התחברות |
+|---|---|---|---|
+| Claude Pro או Max | claude_cli:sonnet | npm install -g @anthropic-ai/claude-code | claude auth login |
+| ChatGPT Plus, Pro או Business | codex_cli:default | npm install -g @openai/codex | codex login |
+| חשבון Google או Google AI Pro | gemini_cli:default | npm install -g @google/gemini-cli | מריצים gemini ובוחרים Login with Google |
+| Cursor Pro ומעלה | cursor_cli:auto | curl https://cursor.com/install -fsS &#124; bash | cursor-agent login |
+
+שלוש דרכים להתחבר:
+
+- בממשק: בצ'אט לוחצים חיבורים בתפריט הצד. רואים מה מותקן ומה מחובר, לוחצים התחברות וממשיכים בדפדפן, ומדביקים מפתחות API. מפתח נשמר ב .env ולא מוצג שוב.
+- בטרמינל: .venv/bin/python -m council.cli connect מראה את המצב, ו connect codex (או claude, gemini, cursor) פותח את ההתחברות של אותו כלי.
+- ב Claude Code: council_status מראה גם את המנויים ואת המפתחות.
+
+למה לשלב: מודלים מאותה מעבדה נוטים להסכים מאותן סיבות. בבורר המודלים יש בחירה מהירה בשם כל מה שיש לך, שבוחרת מושב אחד מכל משפחת מודלים שעובדת אצלך, קודם מנויים ואחר כך מפתחות. ככה Claude מהמנוי, GPT מ ChatGPT, Gemini מחשבון Google ו Kimi, GLM ו DeepSeek דרך OpenRouter יושבים באותה מועצה וסותרים אחד את השני. כל מושב מסומן בבורר: מנוי, API, שער או מקומי.
+
+הגנות במושבי מנוי:
+
+- המועצה מסירה מהתהליך הבן את מפתח ה API שהכלי היה מעדיף (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, CURSOR_API_KEY), כדי שהחיוב לא יעבור בטעות מהמנוי ל API.
+- כל קריאה רצה מתיקייה זמנית ריקה, במצב קריאה בלבד או ask, ועם דגל COUNCIL_NESTED, כך שמודל בתוך המועצה לא קורא קבצים בפרויקט ולא קורא למועצה שוב.
+- המועצה לא קוראת ולא שומרת את הטוקנים של הכלים. היא רק שואלת כל כלי אם הוא מחובר.
+- כל קריאה נספרת במגבלות המנוי. ברירת המחדל היא שתי קריאות במקביל לכל כלי (COUNCIL_CLAUDE_CONCURRENCY ו COUNCIL_CLI_CONCURRENCY).
+
+## לשתף עם אחרים
+
+הריפו בנוי כך שכל אחד יכול לשכפל אותו ולהשתמש בחשבונות שלו:
+
+```
+git clone https://github.com/yontanbe/super-council
+cd super-council
+bash scripts/setup.sh
+.venv/bin/python -m council.cli connect
+bash scripts/ui.sh
+```
+
+- כל אדם מחבר את המנויים והמפתחות שלו, במחשב שלו. שום דבר לא עובר דרך שרת משותף.
+- אל תשתפו מנוי אחד דרך שרת שאחרים משתמשים בו. תנאי השימוש של המנויים הם לשימוש אישי, ולשימוש של צוות או של מוצר צריך מפתחות API.
+- הריפו פרטי כרגע. כדי לשתף, הופכים אותו לציבורי ב GitHub או מוסיפים אנשים כ collaborators.
 
 ## שימוש
 
@@ -264,7 +349,8 @@ COUNCIL_SEATS=mock:alpha,mock:bear,mock:gamma COUNCIL_CHAIR=mock:chair COUNCIL_M
 - שם מודל שגוי (404): מריצים /doctor ואז list_provider_models.
 - Reddit מחזיר 403: חוסם כתובות של שרתי ענן. מהמחשב הביתי זה בדרך כלל עובד, והמועצה ממשיכה בלעדיו.
 - תמליל ארוך: הכלי מחזיר תצוגה מקוצרת לבד. אפשר גם detail full או brief, או להגדיל את MAX_MCP_OUTPUT_TOKENS.
-- claude CLI not found: מתקינים Claude Code ומריצים claude פעם אחת להתחברות.
+- CLI not installed או not signed in: פותחים חיבורים בצ'אט, או מריצים .venv/bin/python -m council.cli connect, ומתקינים או מתחברים לפי מה שמופיע שם.
+- מושב מנוי נתקע או נכשל על מגבלת שימוש: המועצה ממשיכה בלעדיו. אפשר להוסיף מושב דרך מפתח API מאותה משפחה כגיבוי.
 
 ## אבטחה
 

@@ -73,8 +73,22 @@ export function md(src, opts = {}) {
     list = null;
   };
 
-  for (const raw of lines) {
+  const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const isSep = (row) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(row || "");
+  for (let ln = 0; ln < lines.length; ln++) {
+    const raw = lines[ln];
     const line = raw.replace(/\s+$/, "");
+    if (!code && line.trim().startsWith("|") && isSep(lines[ln + 1])) {
+      flushPara(); flushList();
+      const head = cells(line);
+      const rows = [];
+      ln += 2;
+      while (ln < lines.length && lines[ln].trim().startsWith("|")) { rows.push(cells(lines[ln])); ln++; }
+      ln--;
+      out.push(`<table><thead><tr>${head.map((h) => `<th>${inline(h)}</th>`).join("")}</tr></thead><tbody>${
+        rows.map((r) => `<tr>${head.map((_, i) => `<td>${inline(r[i] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
     if (code) {
       if (/^```/.test(line)) {
         out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);

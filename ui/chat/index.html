@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Super Council</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237457f5'/%3E%3Cstop offset='1' stop-color='%23e0679a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='4' fill='white'/%3E%3Cg fill='white'%3E%3Ccircle cx='16' cy='6.5' r='2'/%3E%3Ccircle cx='24.2' cy='11.2' r='2'/%3E%3Ccircle cx='24.2' cy='20.8' r='2'/%3E%3Ccircle cx='16' cy='25.5' r='2'/%3E%3Ccircle cx='7.8' cy='20.8' r='2'/%3E%3Ccircle cx='7.8' cy='11.2' r='2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Heebo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/ui/chat/chat.css">
+<script>
+  try {
+    var l = JSON.parse(localStorage.getItem("chat-lang") || "null") || ((navigator.language || "").indexOf("he") === 0 ? "he" : "en");
+    document.documentElement.lang = l; document.documentElement.dir = l === "he" ? "rtl" : "ltr";
+    var t = JSON.parse(localStorage.getItem("chat-theme") || "null"); if (t && t !== "system") document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sb" id="sb" aria-label="Chats"></aside>
+  <main class="main" id="main">
+    <header class="top" id="top"></header>
+    <div class="thread" id="thread"></div>
+    <div class="cwrap" id="cwrap"></div>
+  </main>
+  <div class="scrim" id="scrim"></div>
+</div>
+<div class="modal hide" id="modal"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/ui/chat/chat.js"></script>
+</body>
+</html>
