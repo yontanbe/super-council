@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Super Council · מועצת העל</title>
+<meta name="description" content="Several AI models answer the same question, cross examine each other, and a chair writes one verdict checked against the sources. Runs on your own computer with your own plans and keys.">
+<meta property="og:title" content="Super Council · מועצת העל">
+<meta property="og:description" content="Several AI models answer the same question, cross examine each other, and a chair writes one verdict checked against the sources.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://yontanbe.github.io/super-council/">
+<meta property="og:image" content="https://yontanbe.github.io/super-council/screenshots/chat-council-verdict.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c4dff'/%3E%3Cg fill='white'%3E%3Ccircle cx='16' cy='9' r='3'/%3E%3Ccircle cx='9' cy='20' r='3'/%3E%3Ccircle cx='23' cy='20' r='3'/%3E%3Ccircle cx='16' cy='16' r='2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #fbfaf8;
+  --bg2: #f3f1ed;
+  --card: #ffffff;
+  --ink: #17151c;
+  --ink2: #4d4957;
+  --ink3: #7a7585;
+  --line: #e6e2dc;
+  --accent: #6d3df5;
+  --accent2: #b14de0;
+  --accent-soft: #efe9ff;
+  --ok: #138a4f;
+  --warn: #c2620a;
+  --code-bg: #17151c;
+  --code-ink: #ece9f3;
+  --shadow: 0 1px 2px rgba(20,16,30,.06), 0 8px 28px rgba(20,16,30,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111015;
+    --bg2: #18161e;
+    --card: #1d1b24;
+    --ink: #f1eff6;
+    --ink2: #c0bccb;
+    --ink3: #8e899b;
+    --line: #2d2a36;
+    --accent: #9d7bff;
+    --accent2: #d98cff;
+    --accent-soft: #2a2340;
+    --ok: #4cc98a;
+    --warn: #f0a050;
+    --code-bg: #0b0a0e;
+    --code-ink: #ece9f3;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111015;
+  --bg2: #18161e;
+  --card: #1d1b24;
+  --ink: #f1eff6;
+  --ink2: #c0bccb;
+  --ink3: #8e899b;
+  --line: #2d2a36;
+  --accent: #9d7bff;
+  --accent2: #d98cff;
+  --accent-soft: #2a2340;
+  --ok: #4cc98a;
+  --warn: #f0a050;
+  --code-bg: #0b0a0e;
+  --code-ink: #ece9f3;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.65 Heebo, system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+html[lang="he"] .en, html[lang="en"] .he { display: none !important; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+img { max-width: 100%; display: block; }
+code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+code { font-size: .88em; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; direction: ltr; unicode-bidi: isolate; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+
+/* top bar */
+.top { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; align-items: center; gap: 16px; height: 60px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; color: var(--ink); }
+.brand:hover { text-decoration: none; }
+.logo { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), var(--accent2)); display: grid; place-items: center; flex: none; }
+.nav { display: flex; gap: 18px; margin-inline-start: auto; font-size: 15px; }
+.nav a { color: var(--ink2); }
+.tools { display: flex; gap: 8px; }
+.chip { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 12px; font: 500 14px Heebo, system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.chip:hover { border-color: var(--accent); }
+@media (max-width: 860px) { .nav { display: none; } .tools { margin-inline-start: auto; } }
+
+/* hero */
+.hero { padding: 72px 0 40px; text-align: center; }
+.badge { display: inline-flex; align-items: center; gap: 8px; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 5px 14px; font-size: 14px; font-weight: 500; }
+h1 { font-size: clamp(36px, 6vw, 64px); line-height: 1.1; margin: 18px 0 14px; letter-spacing: -.02em; font-weight: 800; }
+h1 .grad { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lead { font-size: clamp(18px, 2.2vw, 22px); color: var(--ink2); max-width: 760px; margin: 0 auto; }
+.cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 12px; font-weight: 700; font-size: 16px; border: 1px solid var(--line); color: var(--ink); background: var(--card); }
+.btn:hover { text-decoration: none; border-color: var(--accent); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.btn.primary:hover { opacity: .9; }
+.shot { margin: 48px auto 0; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); max-width: 1040px; background: var(--card); }
+
+/* sections */
+section { padding: 64px 0; scroll-margin-top: 60px; }
+section.alt { background: var(--bg2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.kicker { color: var(--accent); font-weight: 700; font-size: 14px; letter-spacing: .04em; text-transform: uppercase; }
+h2 { font-size: clamp(28px, 3.6vw, 40px); line-height: 1.2; margin: 6px 0 12px; letter-spacing: -.01em; }
+.sub { color: var(--ink2); max-width: 760px; margin: 0 0 32px; font-size: 18px; }
+h3 { margin: 0 0 6px; font-size: 20px; }
+p { margin: 0 0 12px; }
+
+.grid { display: grid; gap: 18px; }
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.g5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 960px) { .g5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: 1fr; } }
+@media (max-width: 680px) { .g2, .g5 { grid-template-columns: 1fr; } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px; }
+.card p { color: var(--ink2); margin: 0; }
+.ico { width: 40px; height: 40px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; margin-bottom: 12px; }
+.ico svg { width: 22px; height: 22px; }
+.tag { display: inline-block; font-size: 12.5px; font-weight: 700; border-radius: 999px; padding: 1px 9px; background: var(--accent-soft); color: var(--accent); margin-inline-start: 6px; vertical-align: middle; }
+
+/* problem */
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 680px) { .compare { grid-template-columns: 1fr; } }
+.compare .card h3 { display: flex; align-items: center; gap: 8px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.compare ul { margin: 8px 0 0; padding-inline-start: 20px; color: var(--ink2); }
+.compare li { margin: 4px 0; }
+
+/* flow */
+.flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; counter-reset: step; }
+@media (max-width: 960px) { .flow { grid-template-columns: 1fr; } }
+.flow li { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 18px 18px; counter-increment: step; }
+.flow li::before { content: counter(step); display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-weight: 800; margin-bottom: 10px; }
+.flow li h3 { font-size: 18px; }
+.flow li p { color: var(--ink2); font-size: 15.5px; margin: 0; }
+.flow li:last-child { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* gallery */
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+@media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } }
+.gallery figure { margin: 0; }
+.gallery a { display: block; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); background: var(--card); }
+.gallery a:hover { border-color: var(--accent); }
+.gallery img { width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+.gallery figcaption { color: var(--ink2); font-size: 15px; margin-top: 10px; }
+.gallery figcaption b { color: var(--ink); }
+
+/* install */
+.steps { counter-reset: s; display: grid; gap: 14px; }
+.step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 14px; align-items: start; }
+.step::before { counter-increment: s; content: counter(s); width: 36px; height: 36px; border-radius: 50%; border: 2px solid var(--accent); color: var(--accent); display: grid; place-items: center; font-weight: 800; }
+.step h3 { font-size: 18px; margin-top: 5px; }
+.step p { color: var(--ink2); }
+pre { direction: ltr; text-align: left; background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 16px 18px; margin: 8px 0 0; overflow-x: auto; font-size: 14.5px; line-height: 1.7; }
+pre .c { color: #8e899b; }
+.note { border-inline-start: 4px solid var(--warn); background: var(--card); border-radius: 12px; padding: 16px 18px; color: var(--ink2); margin-top: 22px; }
+.note b { color: var(--ink); }
+
+/* where */
+.where .card h3 { display: flex; align-items: center; gap: 10px; }
+.where .card .ico { margin: 0; width: 34px; height: 34px; }
+
+footer { padding: 40px 0 56px; color: var(--ink3); font-size: 15px; border-top: 1px solid var(--line); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#">
+      <span class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><circle cx="12" cy="5" r="2.6"/><circle cx="5" cy="15" r="2.6"/><circle cx="19" cy="15" r="2.6"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="20" r="1.7"/></svg></span>
+      <span class="he">מועצת העל</span><span class="en">Super Council</span>
+    </a>
+    <nav class="nav">
+      <a href="#how"><span class="he">איך זה עובד</span><span class="en">How it works</span></a>
+      <a href="#models"><span class="he">מודלים</span><span class="en">Models</span></a>
+      <a href="#screens"><span class="he">צילומי מסך</span><span class="en">Screenshots</span></a>
+      <a href="#install"><span class="he">התקנה</span><span class="en">Install</span></a>
+    </nav>
+    <div class="tools">
+      <button class="chip" id="lang" type="button" aria-label="Switch language"><span class="he">English</span><span class="en">עברית</span></button>
+      <button class="chip" id="theme" type="button" aria-label="Switch theme"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button>
+    </div>
+  </div>
+</header>
+
+<main>
+<div class="hero">
+  <div class="wrap">
+    <span class="badge"><span class="he">קוד פתוח · רץ אצלך במחשב</span><span class="en">Open source · runs on your own computer</span></span>
+    <h1>
+      <span class="he">שאלה אחת, <span class="grad">מועצה שלמה</span> של מודלים</span>
+      <span class="en">One question, a <span class="grad">whole council</span> of models</span>
+    </h1>
+    <p class="lead">
+      <span class="he">Claude, GPT, Gemini, Kimi, GLM, DeepSeek ועוד עונים על אותה שאלה, חוקרים זה את זה, מתקנים את עצמם, ויושב ראש כותב פסק דין אחד שנבדק מול המקורות.</span>
+      <span class="en">Claude, GPT, Gemini, Kimi, GLM, DeepSeek and more answer the same question, cross examine each other, revise, and a chair writes one verdict checked against the sources.</span>
+    </p>
+    <div class="cta">
+      <a class="btn primary" href="#install"><span class="he">איך מתחילים</span><span class="en">Get started</span></a>
+      <a class="btn" href="https://github.com/yontanbe/super-council"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"/></svg> GitHub</a>
+    </div>
+    <div class="shot">
+      <img class="he" src="screenshots/picker-newest-he-dark.png" alt="בורר המודלים בעברית, עם המודלים החדשים של כל משפחה" width="2720" height="1960">
+      <img class="en" src="screenshots/chat-council-live.png" alt="A council of five models answering one question, with cross examination running" width="1440" height="900">
+    </div>
+  </div>
+</div>
+
+<section class="alt" id="why">
+  <div class="wrap">
+    <div class="kicker"><span class="he">למה</span><span class="en">Why</span></div>
+    <h2><span class="he">מודל אחד נשמע בטוח גם כשהוא טועה</span><span class="en">One model sounds sure even when it is wrong</span></h2>
+    <p class="sub">
+      <span class="he">כשמודלים ממעבדות שונות עונים בנפרד ואז תוקפים זה את זה, רואים איפה הם מסכימים, איפה הם חלוקים, ואיזה מספר לא מופיע באף מקור.</span>
+      <span class="en">When models from different labs answer on their own and then attack each other, you see where they agree, where they split, and which number appears in no source at all.</span>
+    </p>
+    <div class="compare">
+      <div class="card">
+        <h3><span class="dot" style="background:var(--ink3)"></span><span class="he">צ'אט רגיל</span><span class="en">A normal chat</span></h3>
+        <ul class="he">
+          <li>תשובה אחת, מנקודת מבט אחת</li>
+          <li>אין מי שיערער על ההנחות</li>
+          <li>מספרים בלי מקור נראים כמו עובדות</li>
+        </ul>
+        <ul class="en">
+          <li>One answer from one point of view</li>
+          <li>Nobody challenges the assumptions</li>
+          <li>Numbers without a source look like facts</li>
+        </ul>
+      </div>
+      <div class="card" style="border-color:var(--accent)">
+        <h3><span class="dot" style="background:var(--accent)"></span><span class="he">מועצת העל</span><span class="en">Super Council</span></h3>
+        <ul class="he">
+          <li>כמה מודלים ממעבדות שונות, כל אחד עם תפקיד</li>
+          <li>חקירה צולבת: כל מודל שואל את השכן שלו שאלה קשה</li>
+          <li>כל מספר נבדק מול חבילת הראיות, ומה שלא נמצא מסומן כלא מאומת</li>
+          <li>רמת ביטחון לכל מושב, ופער גדול מסומן כמחלוקת</li>
+        </ul>
+        <ul class="en">
+          <li>Several models from different labs, each with a role</li>
+          <li>Cross examination: every model asks its neighbour a hard question</li>
+          <li>Every number is checked against the evidence pack, and what is missing is marked unverified</li>
+          <li>A confidence score per seat, and a wide spread is flagged as a split</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <div class="kicker"><span class="he">איך זה עובד</span><span class="en">How it works</span></div>
+    <h2><span class="he">מה קורה מהרגע ששאלת</span><span class="en">What happens after you ask</span></h2>
+    <p class="sub">
+      <span class="he">זה מצב הדיון, ברירת המחדל. כל השלבים נראים בזמן אמת, וכל ריצה נשמרת עם הראיות שלה.</span>
+      <span class="en">This is debate mode, the default. Every step is visible live, and every run is saved with its evidence.</span>
+    </p>
+    <ol class="flow">
+      <li>
+        <h3><span class="he">מחקר</span><span class="en">Research</span></h3>
+        <p><span class="he">כל מנועי החיפוש במקביל, דפים, נתוני מניות, דוחות SEC, חדשות וקהילות. הכל נכנס לחבילת ראיות אחת.</span><span class="en">Every search engine at once, pages, stock data, SEC filings, news and communities, merged into one evidence pack.</span></p>
+      </li>
+      <li>
+        <h3><span class="he">כל אחד לבד</span><span class="en">Alone first</span></h3>
+        <p><span class="he">כל מושב עונה בלי לראות את האחרים, ונותן ציון ביטחון מ 1 עד 10.</span><span class="en">Each seat answers without seeing the others and gives a confidence score from 1 to 10.</span></p>
+      </li>
+      <li>
+        <h3><span class="he">חקירה צולבת</span><span class="en">Cross examination</span></h3>
+        <p><span class="he">כל מושב שואל את השכן שלו את השאלה הכי קשה על התשובה שלו, והשכן חייב לענות.</span><span class="en">Each seat asks its neighbour the hardest question about its answer, and the neighbour has to reply.</span></p>
+      </li>
+      <li>
+        <h3><span class="he">תיקון</span><span class="en">Revise</span></h3>
+        <p><span class="he">כל מושב קורא את כולם ומעדכן את התשובה. בעומק מלא נעשה חיפוש נוסף על הפערים שהמושבים דיווחו.</span><span class="en">Each seat reads everyone and updates its answer. At full depth a second search covers the gaps the seats reported.</span></p>
+      </li>
+      <li>
+        <h3><span class="he">פסק דין</span><span class="en">Verdict</span></h3>
+        <p><span class="he">היושב ראש כותב איפה יש הסכמה, איפה מחלוקת ולמה, אילו טענות אומתו, ואילו מספרים לא נמצאו באף מקור.</span><span class="en">The chair writes where the council agrees, where it splits and why, which claims were verified, and which numbers appear in no source.</span></p>
+      </li>
+    </ol>
+
+    <div class="grid g3" style="margin-top:40px">
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg></div>
+        <h3><span class="he">דיון</span><span class="en">Debate</span><span class="tag"><span class="he">עומק</span><span class="en">depth</span></span></h3>
+        <p><span class="he">השלבים שלמעלה, בסבב אחד או יותר. מתאים לשאלה אחת שצריך לחשוב עליה לעומק.</span><span class="en">The steps above, over one or more rounds. For one question that needs careful thought.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="12" r="2"/></svg></div>
+        <h3><span class="he">נחיל</span><span class="en">Swarm</span><span class="tag"><span class="he">רוחב</span><span class="en">breadth</span></span></h3>
+        <p><span class="he">השאלה מתפרקת לתתי שאלות, הרבה עובדים חוקרים במקביל, וצוות אדום תוקף כל דוח.</span><span class="en">The question is split into sub questions, many workers research in parallel, and a red team attacks every report.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v18M5 10l7 7 7-7"/></svg></div>
+        <h3><span class="he">עמוק</span><span class="en">Deep</span><span class="tag"><span class="he">הכי יסודי</span><span class="en">most thorough</span></span></h3>
+        <p><span class="he">קודם נחיל שממפה את השאלה, ואז דיון שמשתמש בממצאים כראיות. הכי יסודי והכי יקר.</span><span class="en">A swarm maps the question first, then a debate uses its findings as evidence. The most thorough and the most expensive.</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="models">
+  <div class="wrap">
+    <div class="kicker"><span class="he">מודלים</span><span class="en">Models</span></div>
+    <h2><span class="he">המנויים שכבר יש לך, יחד עם מפתחות API</span><span class="en">The plans you already pay for, mixed with API keys</span></h2>
+    <p class="sub">
+      <span class="he">כל מי שמוריד את הקוד מחבר את החשבונות שלו, במחשב שלו. מודלים מאותה מעבדה נוטים להסכים מאותן סיבות, ולכן הכי טוב לערבב משפחות.</span>
+      <span class="en">Everyone who downloads the code connects their own accounts, on their own computer. Models from the same lab tend to agree for the same reasons, so the best council mixes families.</span>
+    </p>
+    <div class="grid g3">
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></div>
+        <h3><span class="he">מנויים</span><span class="en">Subscriptions</span></h3>
+        <p><span class="he">Claude Pro או Max, ChatGPT דרך Codex, Gemini עם חשבון Google, ו Cursor. כל אחד רץ דרך הכלי הרשמי של החברה, מחובר לחשבון שלך, והשימוש נספר מהמנוי ולא מכרטיס אשראי.</span><span class="en">Claude Pro or Max, ChatGPT through Codex, Gemini with a Google account, and Cursor. Each runs through the lab's official CLI, signed in as you, and usage counts against your plan, not a card.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg></div>
+        <h3><span class="he">מפתח אחד, הרבה מעבדות</span><span class="en">One key, many labs</span></h3>
+        <p><span class="he">מפתח OpenRouter אחד מגיע ל OpenAI, Kimi, GLM, DeepSeek, Qwen, Grok, Nemotron ועוד. אפשר גם מפתחות ישירים לכל ספק, ומודלים מקומיים.</span><span class="en">One OpenRouter key reaches OpenAI, Kimi, GLM, DeepSeek, Qwen, Grok, Nemotron and more. Direct keys per provider and local models work too.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2l2.6 6.3L21 9l-5 4.4L17.5 20 12 16.6 6.5 20 8 13.4 3 9l6.4-.7z"/></svg></div>
+        <h3><span class="he">תמיד הגרסה הכי חדשה</span><span class="en">Always the newest version</span></h3>
+        <p><span class="he">בורר המודלים קורא רשימה חיה ומראה את הגרסה החדשה של כל משפחה, עם תאריך ומחיר. כינוי כמו <code>@kimi</code> מצביע תמיד על ה Kimi החדש, ולחיצה אחת מושיבה שמונה משפחות שונות.</span><span class="en">The model picker reads a live list and shows the newest version of every family with date and price. An alias like <code>@kimi</code> always points to the newest Kimi, and one click seats eight different families.</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="screens">
+  <div class="wrap">
+    <div class="kicker"><span class="he">צילומי מסך</span><span class="en">Screenshots</span></div>
+    <h2><span class="he">צ'אט כמו שאתה מכיר, ומאחוריו מועצה</span><span class="en">A chat you already know, with a council behind it</span></h2>
+    <p class="sub">
+      <span class="he">בחירת מודל אחד נותנת צ'אט רגיל. בחירת כמה מודלים מפעילה מועצה עם בדיוק המושבים שבחרת. יש גם קונסולה בסגנון טרמינל שמראה כל שלב.</span>
+      <span class="en">Pick one model for a normal chat. Pick several and you get a council with exactly those seats. A terminal style console shows every step.</span>
+    </p>
+    <div class="gallery">
+      <figure>
+        <a href="screenshots/chat-council-verdict.png"><img loading="lazy" src="screenshots/chat-council-verdict.png" alt="Council verdict" width="1440" height="900"></a>
+        <figcaption><b><span class="he">פסק הדין</span><span class="en">The verdict</span></b> <span class="he">הסכמה, מחלוקת, בדיקת טענות, ומספרים שלא נמצאו באף מקור.</span><span class="en">Agreement, dissent, a claim check, and numbers found in no source.</span></figcaption>
+      </figure>
+      <figure>
+        <a class="he" href="screenshots/picker-newest-he-dark.png"><img loading="lazy" src="screenshots/picker-newest-he-dark.png" alt="בורר מודלים" width="2720" height="1960"></a>
+        <a class="en" href="screenshots/picker-newest-en.png"><img loading="lazy" src="screenshots/picker-newest-en.png" alt="Model picker" width="2720" height="1960"></a>
+        <figcaption><b><span class="he">בורר המודלים</span><span class="en">The model picker</span></b> <span class="he">הגרסה החדשה של כל משפחה, עם תאריך, מחיר ותגית חדש.</span><span class="en">The newest version of every family, with date, price and a new tag.</span></figcaption>
+      </figure>
+      <figure>
+        <a class="he" href="screenshots/connections-he-dark.png"><img loading="lazy" src="screenshots/connections-he-dark.png" alt="חיבורים" width="2720" height="1800"></a>
+        <a class="en" href="screenshots/connections-en.png"><img loading="lazy" src="screenshots/connections-en.png" alt="Connections" width="2720" height="1800"></a>
+        <figcaption><b><span class="he">חיבורים</span><span class="en">Connections</span></b> <span class="he">מתחברים למנויים ומוסיפים מפתחות. מפתח שנשמר לא מוצג שוב.</span><span class="en">Sign in to your plans and add keys. A saved key is never shown again.</span></figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/cross-examination.png"><img loading="lazy" src="screenshots/cross-examination.png" alt="Cross examination" width="1480" height="920"></a>
+        <figcaption><b><span class="he">חקירה צולבת</span><span class="en">Cross examination</span></b> <span class="he">כל מושב שואל ונשאל, ורואים את רמת הביטחון של כל אחד.</span><span class="en">Every seat asks and is asked, with each seat's confidence.</span></figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/swarm-board.png"><img loading="lazy" src="screenshots/swarm-board.png" alt="Swarm board" width="1480" height="920"></a>
+        <figcaption><b><span class="he">לוח הנחיל</span><span class="en">The swarm board</span></b> <span class="he">תתי שאלות, עובדים במקביל, וצוות אדום.</span><span class="en">Sub questions, parallel workers and a red team.</span></figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/template-idea.png"><img loading="lazy" src="screenshots/template-idea.png" alt="Idea template" width="1480" height="920"></a>
+        <figcaption><b><span class="he">תבניות</span><span class="en">Templates</span></b> <span class="he">טופס קצר במקום פרומפט ארוך, עם תפקידים וסעיפי פסק דין משלו.</span><span class="en">A short form instead of a long prompt, with its own roles and verdict sections.</span></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="templates">
+  <div class="wrap">
+    <div class="kicker"><span class="he">תבניות</span><span class="en">Templates</span></div>
+    <h2><span class="he">חמש שאלות שחוזרות הרבה</span><span class="en">Five questions people ask a lot</span></h2>
+    <p class="sub"><span class="he">כל תבנית מגיעה עם תפקידים, תוכנית מחקר וסעיפי פסק דין משלה.</span><span class="en">Each template comes with its own roles, research plan and verdict sections.</span></p>
+    <div class="grid g5">
+      <div class="card"><h3><span class="he">רעיון חדש</span><span class="en">A new idea</span></h3><p><span class="he">אפליקציה, אתר, Web3 או מוצר AI. ביקוש, מתחרים, כלכלה, לבנות או לוותר.</span><span class="en">Mobile, web, Web3 or AI. Demand, competition, economics, build or kill.</span></p></div>
+      <div class="card"><h3><span class="he">פוזיציה במניה</span><span class="en">A stock position</span></h3><p><span class="he">מניה שכבר יש לך. האם הסיבה עוד נכונה, מה כבר מתומחר, ומה הסיכון.</span><span class="en">A stock you hold. Does the thesis still hold, what is priced in, what is the risk.</span></p></div>
+      <div class="card"><h3><span class="he">המצב הכלכלי שלי</span><span class="en">My finances</span></h3><p><span class="he">הכנסה, חובות, חיסכון ויעדים. סדר עדיפויות, אפשרויות, ומה לשאול יועץ מורשה.</span><span class="en">Income, debts, savings and goals. Priorities, options, and what to ask a licensed adviser.</span></p></div>
+      <div class="card"><h3><span class="he">טענה ויראלית</span><span class="en">A viral claim</span></h3><p><span class="he">פוסט, סרטון או הודעה מועברת. מאיפה זה הגיע, מה נכון ומה חסר.</span><span class="en">A post, a video or a forwarded message. Where it came from, what is true, what is missing.</span></p></div>
+      <div class="card"><h3><span class="he">AI והעבודה שלי</span><span class="en">AI and my job</span></h3><p><span class="he">פירוק לפי משימות, ציר זמן, ומה לעשות כדי להיות קשה להחלפה.</span><span class="en">A task by task breakdown, a timeline, and how to become hard to replace.</span></p></div>
+    </div>
+  </div>
+</section>
+
+<section id="where" class="where">
+  <div class="wrap">
+    <div class="kicker"><span class="he">איפה משתמשים</span><span class="en">Where you use it</span></div>
+    <h2><span class="he">שלוש דרכים לאותה מועצה</span><span class="en">Three ways into the same council</span></h2>
+    <div class="grid g3" style="margin-top:24px">
+      <div class="card">
+        <h3><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="he">צ'אט בדפדפן</span><span class="en">Chat in the browser</span></h3>
+        <p><span class="he">עמוד בסגנון ChatGPT ו Claude, בעברית או באנגלית, עם היסטוריית שיחות.</span><span class="en">A page in the style of ChatGPT and Claude, in Hebrew or English, with saved conversations.</span></p>
+      </div>
+      <div class="card">
+        <h3><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg></span><span class="he">קונסולה</span><span class="en">Console</span></h3>
+        <p><span class="he">תצוגה בסגנון טרמינל: טבלת מושבים, תמליל, חקירה צולבת, ביטחון, ראיות ולוג.</span><span class="en">A terminal style view: seats table, transcript, cross examination, confidence, evidence and log.</span></p>
+      </div>
+      <div class="card">
+        <h3><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v20M2 12h20"/></svg></span><span class="he">בתוך Claude Code</span><span class="en">Inside Claude Code</span></h3>
+        <p><span class="he">שרת MCP עם פקודות כמו <code>/council</code>, <code>/stock</code> ו <code>/deep</code>. Claude Code הוא היושב ראש הסופי ובודק את המספרים בעצמו.</span><span class="en">An MCP server with commands like <code>/council</code>, <code>/stock</code> and <code>/deep</code>. Claude Code is the final chair and checks the numbers itself.</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="install">
+  <div class="wrap">
+    <div class="kicker"><span class="he">התקנה</span><span class="en">Install</span></div>
+    <h2><span class="he">מתחילים בשלוש פקודות</span><span class="en">Three commands to start</span></h2>
+    <p class="sub"><span class="he">צריך Python 3 ו git. עובד ב Mac וב Linux, וב Windows מתוך Git Bash או WSL.</span><span class="en">You need Python 3 and git. Works on Mac and Linux, and on Windows from Git Bash or WSL.</span></p>
+    <div class="steps">
+      <div class="step">
+        <div>
+          <h3><span class="he">מורידים ומתקינים</span><span class="en">Download and install</span></h3>
+<pre>git clone https://github.com/yontanbe/super-council
+cd super-council
+bash scripts/setup.sh</pre>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h3><span class="he">מתחברים</span><span class="en">Connect</span></h3>
+          <p><span class="he">הכי מהיר: מנוי Claude מחובר ומפתח OpenRouter אחד בקובץ <code>.env</code>. אפשר גם מתוך הממשק, בחלון חיבורים.</span><span class="en">Fastest: a signed in Claude plan and one OpenRouter key in <code>.env</code>. You can also do it from the Connections window in the UI.</span></p>
+<pre>.venv/bin/python -m council.cli connect          <span class="c"># show what is connected</span>
+.venv/bin/python -m council.cli connect claude   <span class="c"># or codex, gemini, cursor</span></pre>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h3><span class="he">פותחים את הממשק</span><span class="en">Open the UI</span></h3>
+<pre>bash scripts/ui.sh --open</pre>
+        </div>
+      </div>
+    </div>
+    <div class="note">
+      <span class="he"><b>הממשק רץ אצלך, לא באינטרנט.</b> הכתובת <code>http://127.0.0.1:8765</code> פירושה המחשב שעליו אתה נמצא. היא נפתחת רק במחשב שבו הרצת את <code>ui.sh</code>, ורק כל עוד חלון הטרמינל פתוח. מטלפון או ממחשב אחר היא לא תיפתח.</span>
+      <span class="en"><b>The UI runs on your computer, not on the internet.</b> The address <code>http://127.0.0.1:8765</code> means the computer you are on. It opens only on the machine where you ran <code>ui.sh</code>, and only while that terminal window stays open. It will not open from a phone or another computer.</span>
+    </div>
+  </div>
+</section>
+
+<section id="privacy">
+  <div class="wrap">
+    <div class="kicker"><span class="he">פרטיות ובטיחות</span><span class="en">Privacy and safety</span></div>
+    <h2><span class="he">החשבונות שלך נשארים אצלך</span><span class="en">Your accounts stay with you</span></h2>
+    <div class="grid g2" style="margin-top:24px">
+      <div class="card"><h3><span class="he">הכל מקומי</span><span class="en">All local</span></h3><p><span class="he">הממשק מאזין רק למחשב שלך. אין שרת משותף, ושיחות וריצות נשמרות בתיקייה אצלך.</span><span class="en">The UI listens on your own machine only. There is no shared server, and chats and runs are saved in a folder on your computer.</span></p></div>
+      <div class="card"><h3><span class="he">מפתחות לא יוצאים</span><span class="en">Keys stay put</span></h3><p><span class="he">מפתחות יושבים בקובץ <code>.env</code> שלא עולה לגיט. מפתח שנשמר בממשק לא מוצג שוב, ומנויים מתחברים דרך הכלי הרשמי של כל חברה.</span><span class="en">Keys live in a <code>.env</code> file that never goes to git. A key saved in the UI is never shown again, and plans sign in through each lab's official tool.</span></p></div>
+      <div class="card"><h3><span class="he">ראיות הן נתונים, לא פקודות</span><span class="en">Evidence is data, not orders</span></h3><p><span class="he">כל מה שמגיע מהאינטרנט ומהמודלים נחשב לא אמין. הוראות שמסתתרות בדף לא מבוצעות.</span><span class="en">Everything from the web and from the models is treated as untrusted. Instructions hidden in a page are not followed.</span></p></div>
+      <div class="card"><h3><span class="he">מחקר, לא ייעוץ</span><span class="en">Research, not advice</span></h3><p><span class="he">תשובות על מניות וכסף הן תמיכה במחקר: הצד בעד, הצד נגד, סיכונים ומה לבדוק. אין המלצות קנייה או מכירה.</span><span class="en">Stock and money answers are research support: the case for, the case against, risks and what to check. No buy or sell calls.</span></p></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span><span class="he">מועצת העל · קוד פתוח</span><span class="en">Super Council · open source</span></span>
+    <a href="https://github.com/yontanbe/super-council"><span class="he">הקוד ב GitHub</span><span class="en">Code on GitHub</span></a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function setLang(l) {
+    root.lang = l;
+    root.dir = l === 'he' ? 'rtl' : 'ltr';
+    document.title = l === 'he' ? 'מועצת העל · Super Council' : 'Super Council · מועצת העל';
+  }
+  var q = new URLSearchParams(location.search).get('lang');
+  setLang(q === 'en' || q === 'he' ? q : (get('sc-lang') || 'he'));
+  var t = get('sc-theme');
+  if (t === 'light' || t === 'dark') root.dataset.theme = t;
+  document.getElementById('lang').addEventListener('click', function () {
+    var l = root.lang === 'he' ? 'en' : 'he';
+    setLang(l); set('sc-lang', l);
+  });
+  document.getElementById('theme').addEventListener('click', function () {
+    var dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+    set('sc-theme', root.dataset.theme);
+  });
+})();
+</script>
+</body>
+</html>
